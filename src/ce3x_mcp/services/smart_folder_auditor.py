@@ -24,7 +24,9 @@ from ce3x_mcp.services.cte_climate import (
     calcular_calificacion_energetica_simplificada,
     obtener_zona_climatica,
 )
+from ce3x_mcp.services.dxf_envelope_parser import analizar_plano_dxf_envolvente
 from ce3x_mcp.services.equipment_parser import analizar_datos_equipo_climatizacion
+from ce3x_mcp.services.he4_hs3_excel_parser import leer_he4_hs3_excel
 from ce3x_mcp.services.improvement_engine import calcular_paquetes_medidas_mejora
 from ce3x_mcp.services.libraries import inferir_solucion_envolvente_por_ano
 from ce3x_mcp.services.nextgen_report import generar_informe_justificativo_nextgen
@@ -70,7 +72,8 @@ CARPETAS_EXCLUIDAS_ORGANIZACION = [
     ".SYSTEM_GENERATED",
     ".AGENTS",
     ".GEMINI",
-    ".VSCODE"
+    ".VSCODE",
+    "CERTIFICADO_MCP",
 ]
 
 CANONICAL_SUBFOLDERS = ["INFORMACION", "PLANOS", "FOTOS", "INSTALACIONES", "CERTIFICADO"]
@@ -343,8 +346,11 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
         rel_root = os.path.relpath(root, ruta_carpeta)
         partes = rel_root.split(os.sep) if rel_root != "." else []
 
-        # Ignorar la carpeta CERTIFICADO de salida al auditar la toma de datos
-        if partes and partes[0].upper() == "CERTIFICADO":
+        # Ignorar carpetas de salida o pruebas MCP al auditar la toma de datos
+        if partes and (
+            partes[0].upper() in ("CERTIFICADO", "CERTIFICADO_MCP")
+            or partes[0].upper().startswith("PRUEBA_MCP")
+        ):
             for f in files:
                 archivos_por_categoria["certificado"].append(os.path.join(rel_root, f))
             continue
@@ -436,10 +442,56 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
         except Exception:
             pass
 
-    # 4. Análisis inteligente de planos (PDF) y modelos BIM (IFC)
+    # 4. Análisis inteligente de planos (DXF prioritario, PDF y modelos BIM IFC)
+    datos_dxf: dict[str, Any] = {}
+    datos_excel_he4_hs3: dict[str, Any] = {}
     datos_planos = {}
     datos_bim = {}
-    
+
+    # 4.0. Detección y análisis de planos DXF arquitectónicos (excluyendo descargas masivas de Catastro)
+    planos_dxf = [p for p in archivos_por_categoria["planos"] if p.lower().endswith(".dxf")]
+    for p_rel in planos_dxf:
+        bn_low = os.path.basename(p_rel).lower()
+        if "consultamasiva" in bn_low or "parcela" in bn_low:
+            continue
+        full_dxf = os.path.join(ruta_carpeta, p_rel)
+        try:
+            res_dxf = analizar_plano_dxf_envolvente(full_dxf)
+            if res_dxf.get("valido"):
+                score_new = res_dxf["resumen"]["num_opacos"] + res_dxf["resumen"]["num_huecos"]
+                score_old = datos_dxf.get("resumen", {}).get("num_opacos", 0) + datos_dxf.get("resumen", {}).get("num_huecos", 0)
+                if not datos_dxf or score_new > score_old:
+                    datos_dxf = res_dxf
+                    datos_dxf["fichero_dxf"] = p_rel
+        except Exception:
+            pass
+
+    # 4.0b. Detección y lectura de hojas Excel HE4 (ACS) / HS3 (Ventilación)
+    archivos_excel = [
+        rel_f
+        for cat_l in archivos_por_categoria.values()
+        for rel_f in cat_l
+        if rel_f.lower().endswith((".xlsx", ".xlsm")) and not os.path.basename(rel_f).startswith("~$")
+    ]
+    # Priorizar archivos cuyo nombre contenga HE4 / HS3 / ACS / VENT
+    archivos_excel.sort(
+        key=lambda r: (
+            0 if any(k in os.path.basename(r).lower() for k in ("he4", "hs3", "acs", "vent")) else 1,
+            r,
+        )
+    )
+    for rel_xl in archivos_excel:
+        try:
+            res_xl = leer_he4_hs3_excel(os.path.join(ruta_carpeta, rel_xl))
+            if res_xl.get("valido") and (
+                res_xl.get("demanda_acs_l_dia") is not None or res_xl.get("ventilacion_ren_h") is not None
+            ):
+                datos_excel_he4_hs3 = res_xl
+                datos_excel_he4_hs3["fichero_excel"] = rel_xl
+                break
+        except Exception:
+            pass
+
     # Buscar el mejor plano PDF (que contenga recintos detectados)
     planos_pdf = [p for p in archivos_por_categoria["planos"] if p.lower().endswith(".pdf")]
     # También revisar PDFs en la raíz si no estuvieran clasificados aún
@@ -522,15 +574,35 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
 
     tec_valido, tec_faltantes = verificar_perfil_tecnico(perfil_tecnico)
 
-    # 6.1. Detección de Altura Libre de Planta
+    # 6.1. Detección de Altura Libre de Planta (prioridad: DXF medido > NOTAS_VISITA > defecto 2.60 m)
     altura_detectada = None
-    m_alt = re.search(r'altura[\w\s]*?[:=]\s*(\d+(?:[.,]\d+)?)', texto_acumulado, re.IGNORECASE)
-    if m_alt:
-        try:
-            altura_detectada = float(m_alt.group(1).replace(",", "."))
-        except Exception:
-            pass
+    origen_altura = "Estimada por defecto CE3X: 2.60 m"
+    if datos_dxf.get("valido") and datos_dxf.get("alturas_detectadas_m"):
+        altura_detectada = float(datos_dxf["altura_libre_m"])
+        origen_altura = f"Medida en plano DXF ({datos_dxf.get('fichero_dxf', 'DXF')})"
+    else:
+        m_alt = re.search(r'altura[\w\s]*?[:=]\s*(\d+(?:[.,]\d+)?)', texto_acumulado, re.IGNORECASE)
+        if m_alt:
+            try:
+                altura_detectada = float(m_alt.group(1).replace(",", "."))
+                origen_altura = "Medida en NOTAS_VISITA.txt"
+            except Exception:
+                pass
     altura_final = altura_detectada or 2.60
+
+    # 6.1b. Demanda diaria de ACS y ventilación (Excel HE4/HS3 > CTE DB-HE4 por dormitorios DXF)
+    demanda_acs_detectada = datos_excel_he4_hs3.get("demanda_acs_l_dia")
+    ventilacion_detectada = datos_excel_he4_hs3.get("ventilacion_ren_h")
+    origen_acs = f"Excel {datos_excel_he4_hs3.get('fichero_excel')} ({datos_excel_he4_hs3.get('origen_acs')})" if demanda_acs_detectada is not None else None
+    origen_vent = f"Excel {datos_excel_he4_hs3.get('fichero_excel')} ({datos_excel_he4_hs3.get('origen_ventilacion')})" if ventilacion_detectada is not None else None
+    if demanda_acs_detectada is None and datos_dxf.get("numero_dormitorios", 0) > 0:
+        from ce3x_mcp.services.technical_trials import calcular_demanda_acs_cte_he4
+        acs_calc = calcular_demanda_acs_cte_he4(
+            numero_dormitorios=int(datos_dxf["numero_dormitorios"]),
+            provincia=provincia,
+        )
+        demanda_acs_detectada = acs_calc.get("demanda_diaria_litros_60c")
+        origen_acs = f"CTE DB-HE4 ({datos_dxf['numero_dormitorios']} dormitorios detectados en DXF)"
 
     # 6.2. Detección de Orientaciones y Tipología (Fachadas vs Medianeras)
     t_low = texto_acumulado.lower()
@@ -556,7 +628,6 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
     # 6.5. Solución de envolvente recomendada según antigüedad
     arquetipo_envolvente = inferir_solucion_envolvente_por_ano(ano_construccion, provincia)
     zona_climatica = obtener_zona_climatica(provincia, municipio)
-    superficie_final = datos_planos.get("superficie_util_total_estimada_m2") or superficie_catastro
 
     # 7. Generación de Preguntas Quirúrgicas para el Técnico
     preguntas_para_el_tecnico = []
@@ -576,7 +647,7 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
         preguntas_para_el_tecnico.append(
             "No se ha encontrado Referencia Catastral en INFORMACION/. ¿Podrías confirmarla o indicar dirección completa exacta y año aproximado de construcción?"
         )
-    if not planos_pdf and not datos_planos:
+    if not planos_pdf and not datos_planos and not datos_dxf:
         preguntas_para_el_tecnico.append(
             f"Superficie adoptada de Catastro: {superficie_catastro} m2 construidos (aprox. {round(superficie_catastro*0.85, 1)} m2 útiles). ¿Es correcta o se ajusta a otra cifra?"
         )
@@ -589,7 +660,10 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
             "¿Cómo se produce el Agua Caliente Sanitaria (ACS)? (Ej: termo eléctrico de 80L, caldera mural de gas o butano)."
         )
 
-    if datos_planos and datos_planos.get("num_ventanas_detectadas", 0) == 0:
+    if datos_dxf.get("valido"):
+        for pend in datos_dxf.get("datos_pendientes_confirmar", []):
+            preguntas_para_el_tecnico.append(f"📐 DXF: {pend}")
+    elif datos_planos and datos_planos.get("num_ventanas_detectadas", 0) == 0:
         preguntas_para_el_tecnico.append(
             f"🪟 CARPINTERÍAS Y HUECOS: Se identificó la solución constructiva en notas ({solucion_ventanas}), pero el plano no acota dimensiones de los huecos. ¿Cuáles son las medidas o superficies de ventanas en fachada principal {fachada_principal_or} y en fachada posterior {fachada_posterior_or}?"
         )
@@ -598,9 +672,15 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
         "¿Existen sombras acusadas por edificios colindantes o patio de luces estrecho en los huecos principales?"
     )
 
-    # 8. Determinación rigurosa de superficie útil contrastada
+    # 8. Determinación rigurosa de superficie útil contrastada (DXF > PDF > Catastro)
     origen_superficie = "Catastro construida ponderada (85%)"
-    if datos_planos and datos_planos.get("superficie_util_total_detectada_m2", 0) > 0:
+    if datos_dxf.get("valido") and datos_dxf.get("superficie_util_m2", 0) > 0:
+        superficie_util_contrastada = float(datos_dxf["superficie_util_m2"])
+        origen_superficie = (
+            f"Plano DXF medido ({datos_dxf.get('fichero_dxf', 'DXF')}): "
+            f"{datos_dxf['resumen']['num_opacos']} opacos, {datos_dxf['resumen']['num_huecos']} huecos"
+        )
+    elif datos_planos and datos_planos.get("superficie_util_total_detectada_m2", 0) > 0:
         superficie_util_contrastada = datos_planos["superficie_util_total_detectada_m2"]
         origen_superficie = f"Plano arquitectónico medido ({datos_planos.get('fichero_plano', 'PDF')}): {len(datos_planos.get('estancias', []))} estancias"
     elif datos_catastro.get("unidades_constructivas"):
@@ -623,6 +703,12 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
         "ano_construccion": ano_construccion,
         "superficie_util": superficie_util_contrastada,
         "altura_libre": altura_final,
+        "demanda_acs_l_dia": demanda_acs_detectada,
+        "ventilacion_ren_h": ventilacion_detectada,
+        "numero_dormitorios": datos_dxf.get("numero_dormitorios", 0),
+        "orientaciones_fachadas": datos_dxf.get("orientaciones_fachadas", []),
+        "opacos_dxf": datos_dxf.get("opacos_ce3x", []),
+        "huecos_dxf": datos_dxf.get("huecos_ce3x", []),
         "zona_climatica": zona_climatica,
         "referencia_catastral": rc_detectada or "00000000000000000000",
         "tipo_calefaccion": clima_inferido["calefaccion"] if clima_inferido["calefaccion"] != "Desconocido" else "Pendiente_Confirmacion",
@@ -637,7 +723,9 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
             "direccion_oficial": datos_catastro.get("direccion", "Pendiente de Catastro"),
             "ano_edificacion": f"{ano_construccion} (Catastro OVC)" if datos_catastro.get("ano_construccion") else f"{ano_construccion} (Estimado)",
             "superficie_util": f"{superficie_util_contrastada} m2 ({origen_superficie})",
-            "altura_libre_planta": f"{altura_final} m ({'Medida en NOTAS_VISITA.txt' if altura_detectada else 'Estimada por defecto CE3X: 2.60 m'})",
+            "altura_libre_planta": f"{altura_final} m ({origen_altura})",
+            "demanda_acs_l_dia": f"{demanda_acs_detectada} l/día ({origen_acs})" if demanda_acs_detectada is not None else "Pendiente / estimación por superficie",
+            "ventilacion_ren_h": f"{ventilacion_detectada} ren/h ({origen_vent})" if ventilacion_detectada is not None else "Estándar CE3X (0.63 ren/h)",
             "envolvente_y_orientaciones": {
                 "tipologia": "Vivienda plurifamiliar entre medianeras" if es_entre_medianeras else "Vivienda plurifamiliar",
                 "fachada_principal": f"{fachada_principal_or} ({datos_catastro.get('direccion', 'Fachada principal')} - Envolvente exterior en contacto con aire)",
@@ -681,6 +769,8 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
         "archivos_detectados_por_categoria": archivos_por_categoria,
         "referencia_catastral_encontrada": rc_detectada,
         "datos_catastro_ovs": datos_catastro,
+        "datos_dxf_extraidos": datos_dxf,
+        "datos_excel_he4_hs3": datos_excel_he4_hs3,
         "datos_planos_extraidos": datos_planos,
         "modelos_bim_extraidos": datos_bim,
         "climatizacion_detectada": clima_inferido,
@@ -704,11 +794,14 @@ def certificar_inmueble_desde_carpeta(
     progress_callback: Any | None = None,
     incluir_sombras_reales: bool = False,
     planta_observador: int = 1,
+    incluir_sombras_propias: bool = True,
+    plantas_sobre_rasante: int | None = None,
+    directorio_salida_override: str | None = None,
 ) -> dict[str, Any]:
     """
     Ejecuta el ciclo integral de certificación automática a partir de la carpeta de visita:
     Crea automáticamente la subcarpeta 'CERTIFICADO/' dentro de la carpeta del proyecto y genera:
-    1. Proyecto nativo editable para CE3X (.cex).
+    1. Proyecto nativo editable para CE3X (.cex) con envolvente DXF real, ACS/HS3 Excel y sombras por fachada.
     2. Archivo XML oficial v3.0 para registro telemático (.xml).
     3. Informe oficial de 15 páginas compilado con Typst (.pdf).
     4. Informe oficial de Medidas de Mejora RD 390/2021 y Dictamen NextGen (.pdf y .md).
@@ -718,7 +811,7 @@ def certificar_inmueble_desde_carpeta(
     auditoria = auditar_carpeta_inmueble(ruta_carpeta)
     d = auditoria["datos_listos_para_ce3x"]
 
-    out_dir = auditoria["directorio_entrega_certificado"]
+    out_dir = directorio_salida_override or auditoria["directorio_entrega_certificado"]
     os.makedirs(out_dir, exist_ok=True)
 
     # Consolidar parámetros
@@ -746,7 +839,10 @@ def certificar_inmueble_desde_carpeta(
 
     perfil = obtener_perfil_tecnico()
 
-    # 2. Generar Archivo CEX Nativo para CE3X (con sombras reales Catastro + MDT2 solo si se solicita explícitamente)
+    # 2. Generar Archivo CEX Nativo para CE3X (envolvente DXF real + sombras por fachada si se solicitan)
+    opacos_cex = [dict(o) for o in d.get("opacos_dxf", [])] or None
+    huecos_cex = [dict(h) for h in d.get("huecos_dxf", [])] or None
+
     patrones_sombra_lista = None
     resumen_sombras_reales = None
     carta_solar_path = None
@@ -754,15 +850,44 @@ def certificar_inmueble_desde_carpeta(
         try:
             from ce3x_mcp.services.shadow_engine import (
                 calcular_patron_sombras_real_desde_rc,
+                calcular_patrones_sombras_por_fachadas_desde_rc,
             )
-            carta_solar_path = os.path.join(out_dir, "Carta_Solar_Sombras_CE3X.png")
-            resumen_sombras_reales = calcular_patron_sombras_real_desde_rc(
-                referencia_catastral=rc,
-                planta_observador=planta_observador,
-                ruta_carta_solar_png=carta_solar_path,
-            )
-            if resumen_sombras_reales.get("valido") and resumen_sombras_reales.get("patron_ce3x"):
-                patrones_sombra_lista = [resumen_sombras_reales["patron_ce3x"]]
+            oris_dxf = d.get("orientaciones_fachadas") or []
+            if oris_dxf:
+                resumen_sombras_reales = calcular_patrones_sombras_por_fachadas_desde_rc(
+                    referencia_catastral=rc,
+                    fachadas=oris_dxf,
+                    planta_observador=planta_observador,
+                    directorio_cartas_png=out_dir,
+                    incluir_sombras_propias=incluir_sombras_propias,
+                )
+                if resumen_sombras_reales.get("valido") and resumen_sombras_reales.get("patrones_ce3x"):
+                    patrones_sombra_lista = resumen_sombras_reales["patrones_ce3x"]
+                    if resumen_sombras_reales["fachadas"]:
+                        carta_solar_path = resumen_sombras_reales["fachadas"][0].get("carta_solar_png")
+                    # Enlazar automáticamente cada fachada y hueco DXF con el patrón de su orientación
+                    mapa_ori_pat = {
+                        f["fachada_observador"]: f["patron_ce3x"]["nombre"]
+                        for f in resumen_sombras_reales["fachadas"]
+                    }
+                    if opacos_cex:
+                        for op in opacos_cex:
+                            if op.get("tipo") == "Fachada" and op.get("orientacion") in mapa_ori_pat:
+                                op["patron_sombra"] = mapa_ori_pat[op["orientacion"]]
+                    if huecos_cex:
+                        for hu in huecos_cex:
+                            if hu.get("orientacion") in mapa_ori_pat:
+                                hu["patron_sombra"] = mapa_ori_pat[hu["orientacion"]]
+            else:
+                carta_solar_path = os.path.join(out_dir, "Carta_Solar_Sombras_CE3X.png")
+                resumen_sombras_reales = calcular_patron_sombras_real_desde_rc(
+                    referencia_catastral=rc,
+                    planta_observador=planta_observador,
+                    ruta_carta_solar_png=carta_solar_path,
+                    incluir_sombras_propias=incluir_sombras_propias,
+                )
+                if resumen_sombras_reales.get("valido") and resumen_sombras_reales.get("patron_ce3x"):
+                    patrones_sombra_lista = [resumen_sombras_reales["patron_ce3x"]]
         except Exception as e:
             resumen_sombras_reales = {"valido": False, "aviso": f"No se pudieron calcular sombras reales: {e}"}
 
@@ -810,6 +935,7 @@ def certificar_inmueble_desde_carpeta(
         referencia_catastral=rc,
         nombre_tecnico=perfil["nombre_tecnico"],
         nif_tecnico=perfil["nif_tecnico"],
+        cif_empresa=perfil.get("cif_empresa") or None,
         titulacion=perfil["titulacion"],
         colegio_profesional=perfil.get("colegio_profesional"),
         numero_colegiado=perfil.get("numero_colegiado"),
@@ -821,7 +947,14 @@ def certificar_inmueble_desde_carpeta(
         email_tecnico=perfil.get("email"),
         razon_social=perfil["razon_social"],
         tipo_edificio="Vivienda dentro de un bloque",
+        plantas_sobre_rasante=plantas_sobre_rasante or max(1, int(planta_observador) + 1),
+        demanda_acs_l_dia=d.get("demanda_acs_l_dia"),
+        ventilacion_ren_h=d.get("ventilacion_ren_h") or 0.63,
+        generar_plano_pnoa=bool(rc and rc != "00000000000000000000"),
         patrones_sombra=patrones_sombra_lista,
+        opacos=opacos_cex,
+        huecos=huecos_cex,
+        generar_pt_automaticos=True,
         instalaciones=instalaciones_cex,
     )
 

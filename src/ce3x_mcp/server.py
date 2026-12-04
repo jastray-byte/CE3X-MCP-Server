@@ -73,7 +73,13 @@ from ce3x_mcp.services.cte_climate import (
     estimar_transmitancias_por_ano,
     obtener_zona_climatica,
 )
+from ce3x_mcp.services.dxf_envelope_parser import (
+    analizar_plano_dxf_envolvente as analizar_plano_dxf_envolvente_impl,
+)
 from ce3x_mcp.services.equipment_parser import analizar_datos_equipo_climatizacion
+from ce3x_mcp.services.he4_hs3_excel_parser import (
+    leer_he4_hs3_excel as leer_he4_hs3_excel_impl,
+)
 from ce3x_mcp.services.improvement_engine import calcular_paquetes_medidas_mejora
 from ce3x_mcp.services.nextgen_report import generar_informe_justificativo_nextgen
 from ce3x_mcp.services.pdf_compiler import compilar_pdf_desde_xml
@@ -916,26 +922,14 @@ def certificar_desde_carpeta_visita(
     tipo_calefaccion: Annotated[str | None, Field(description="Vector de calefacción: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'BombaCalor', etc.")] = None,
     tipo_acs: Annotated[str | None, Field(description="Vector de ACS: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'BombaCalor', etc.")] = None,
     nombre_edificio: Annotated[str | None, Field(description="Nombre o denominación del edificio.")] = None,
-    incluir_sombras_reales: Annotated[bool, Field(description="Si True, calcula el patrón de sombras real desde Catastro INSPIRE + MDT2 Galicia y lo inyecta en Proyecto_CE3X.cex (por defecto False).")] = False,
+    incluir_sombras_reales: Annotated[bool, Field(description="Si True, calcula patrones de sombras reales por fachada (con sombras propias) desde Catastro INSPIRE + MDT2 Galicia y los inyecta en Proyecto_CE3X.cex (por defecto False).")] = False,
+    incluir_sombras_propias: Annotated[bool, Field(description="Incluye sombras propias arrojadas por alas, retranqueos y patios del propio edificio. Por defecto True.")] = True,
     planta_observador: Annotated[int, Field(description="Planta del inmueble (0=baja, 1=primera, 2=segunda...) para el cálculo de sombras si incluir_sombras_reales=True.", ge=0, le=50)] = 1,
+    plantas_sobre_rasante: Annotated[int | None, Field(description="Número total de plantas sobre rasante del edificio (opcional).")] = None,
     ctx: Context | None = None
 ) -> dict[str, Any]:
-    """Certificación automatizada integral desde carpeta de visita técnica.
-    
-    Args:
-        ruta_carpeta: Ruta a la carpeta de visita técnica.
-        orientacion_principal: Orientación solar de la fachada principal.
-        tipo_calefaccion: Sistema de calefacción comprobado.
-        tipo_acs: Sistema de ACS comprobado.
-        nombre_edificio: Denominación del inmueble.
-        incluir_sombras_reales: Inyecta sombras reales Catastro + MDT2 en el .cex si es True.
-        planta_observador: Planta del observador para las sombras.
-        ctx: Contexto FastMCP para telemetría.
-        
-    Returns:
-        Diccionario con informe de extracción documental y rutas a los archivos .cex, .xml y .pdf oficiales generados.
-    """
-    reportar_progreso_seguro(ctx, 20, 100, "Extrayendo datos de planos, Catastro y notas de campo...")
+    """Certificación automatizada integral desde carpeta de visita técnica (DXF + Excel HE4/HS3 + Catastro + PNOA + Sombras)."""
+    reportar_progreso_seguro(ctx, 20, 100, "Extrayendo datos de planos DXF/PDF, Excel HE4/HS3, Catastro y notas de campo...")
     res = certificar_inmueble_desde_carpeta(
         ruta_carpeta=ruta_carpeta,
         orientacion_principal=orientacion_principal,
@@ -943,7 +937,9 @@ def certificar_desde_carpeta_visita(
         tipo_acs=tipo_acs,
         nombre_edificio=nombre_edificio,
         incluir_sombras_reales=incluir_sombras_reales,
+        incluir_sombras_propias=incluir_sombras_propias,
         planta_observador=planta_observador,
+        plantas_sobre_rasante=plantas_sobre_rasante,
     )
     reportar_progreso_seguro(ctx, 100, 100, "Certificación desde carpeta completada.")
     return res
@@ -1448,6 +1444,50 @@ def inyectar_sombras_reales_en_cex(
         "resumen_sectores": calculo["resumen_sectores"],
         "carta_solar_png": calculo["carta_solar_png"],
     }
+
+
+DESC_ANALIZAR_DXF_ENVOLVENTE = """Analiza geométricamente un plano arquitectónico en formato DXF ASCII para extraer la envolvente térmica real del inmueble: superficie útil habitable (excluyendo terrazas/patios), altura libre media `h`, número de dormitorios, cerramientos opacos (`FO/FN/FS/FE`, cubiertas `C*`, suelos `S*`, particiones) con longitudes/áreas exactas, y huecos (`VO/VN/VS/VE/PO/PN...`) asociados a su fachada padre con anchos medidos en la capa de carpinterías.
+
+Cuándo usar:
+    Invoque esta herramienta siempre que el técnico aporte un plano CAD en formato `.dxf` para extraer la geometría exacta lista para `inyectar_envolvente_real_en_cex` sin estimar ni inventar cerramientos.
+
+Comportamiento y efectos secundarios:
+    Operación de solo lectura (Read-Only). Devuelve `opacos_ce3x`, `huecos_ce3x` y `datos_pendientes_confirmar`."""
+
+@mcp.tool(description=DESC_ANALIZAR_DXF_ENVOLVENTE, annotations={"read_only_hint": True, "idempotent_hint": True})
+def analizar_plano_dxf_envolvente(
+    ruta_dxf: Annotated[str, Field(description="Ruta absoluta al archivo .dxf ASCII del plano de planta y envolvente térmica.")],
+    altura_libre_defecto_m: Annotated[float, Field(description="Altura libre en metros a usar solo si el DXF no incluye etiquetas 'h = ...'. Por defecto 2.60 m.", gt=1.5, le=8.0)] = 2.60,
+    alto_ventana_defecto_m: Annotated[float, Field(description="Altura orientativa para ventanas (V*) si no figura acotada en el plano 2D. Por defecto 1.20 m.", gt=0.2, le=4.0)] = 1.20,
+    alto_puerta_defecto_m: Annotated[float, Field(description="Altura orientativa para puertas balconeras (P*) si no figura acotada en el plano 2D. Por defecto 2.00 m.", gt=1.0, le=4.0)] = 2.00,
+    tipo_vidrio_defecto: Annotated[str, Field(description="Vidrio orientativo por defecto ('Simple', 'Doble', 'Doble bajo emisivo').")] = "Doble",
+    tipo_marco_defecto: Annotated[str, Field(description="Marco orientativo por defecto ('Metálico sin RPT', 'Metálico con RPT', 'PVC', 'Madera').")] = "Metálico con RPT",
+) -> dict[str, Any]:
+    """Extrae envolvente térmica real (opacos, huecos, superficie útil, alturas y dormitorios) desde un plano DXF."""
+    return analizar_plano_dxf_envolvente_impl(
+        ruta_dxf=ruta_dxf,
+        altura_libre_defecto_m=altura_libre_defecto_m,
+        alto_ventana_defecto_m=alto_ventana_defecto_m,
+        alto_puerta_defecto_m=alto_puerta_defecto_m,
+        tipo_vidrio_defecto=tipo_vidrio_defecto,
+        tipo_marco_defecto=tipo_marco_defecto,
+    )
+
+
+DESC_LEER_EXCEL_HE4_HS3 = """Lee los valores calculados de demanda diaria de ACS (CTE DB-HE 4, en litros/día) y tasa de ventilación del inmueble (CTE DB-HS 3, en ren/h) desde un libro Excel (.xlsx / .xlsm) de cálculo del estudio sin ejecutar macros.
+
+Cuándo usar:
+    Invoque esta herramienta cuando la carpeta de obra incluya una hoja Excel de cálculo HE4/HS3 (ej. `HE4_2019_HS3_2017.xlsm`) para inyectar en `OBJ 3` los valores exactos de ACS y ventilación.
+
+Comportamiento y efectos secundarios:
+    Operación de solo lectura (Read-Only). Lee exclusivamente XML OpenXML sin ejecutar código VBA."""
+
+@mcp.tool(description=DESC_LEER_EXCEL_HE4_HS3, annotations={"read_only_hint": True, "idempotent_hint": True})
+def leer_calculo_he4_hs3_excel(
+    ruta_excel: Annotated[str, Field(description="Ruta absoluta al archivo Excel (.xlsx o .xlsm) de cálculo CTE DB-HE4 / DB-HS3.")]
+) -> dict[str, Any]:
+    """Extrae demanda diaria de ACS (l/día) y ventilación (ren/h) de un libro Excel HE4/HS3."""
+    return leer_he4_hs3_excel_impl(ruta_excel)
 
 
 DESC_LEER_DATOS_PROYECTO_CEX = """Inspecciona y extrae los Objetos 2 (Datos Administrativos) y 3 (Datos Generales) de cualquier archivo nativo .cex de CE3X v3.2, incluyendo localización, técnico/razón social, NIF/CIF, titulación, demanda de ACS, plantas sobre/bajo rasante y presencia de imágenes embebidas.
