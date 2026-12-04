@@ -24,6 +24,10 @@ from ce3x_mcp.services.cte_climate import (
     calcular_calificacion_energetica_simplificada,
     obtener_zona_climatica,
 )
+from ce3x_mcp.services.cte_normative_engine import (
+    calcular_acs_cte_db_he4,
+    calcular_ventilacion_cte_db_hs3,
+)
 from ce3x_mcp.services.dxf_envelope_parser import analizar_plano_dxf_envolvente
 from ce3x_mcp.services.equipment_parser import analizar_datos_equipo_climatizacion
 from ce3x_mcp.services.he4_hs3_excel_parser import leer_he4_hs3_excel
@@ -590,19 +594,64 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
                 pass
     altura_final = altura_detectada or 2.60
 
-    # 6.1b. Demanda diaria de ACS y ventilación (Excel HE4/HS3 > CTE DB-HE4 por dormitorios DXF)
-    demanda_acs_detectada = datos_excel_he4_hs3.get("demanda_acs_l_dia")
-    ventilacion_detectada = datos_excel_he4_hs3.get("ventilacion_ren_h")
-    origen_acs = f"Excel {datos_excel_he4_hs3.get('fichero_excel')} ({datos_excel_he4_hs3.get('origen_acs')})" if demanda_acs_detectada is not None else None
-    origen_vent = f"Excel {datos_excel_he4_hs3.get('fichero_excel')} ({datos_excel_he4_hs3.get('origen_ventilacion')})" if ventilacion_detectada is not None else None
-    if demanda_acs_detectada is None and datos_dxf.get("numero_dormitorios", 0) > 0:
-        from ce3x_mcp.services.technical_trials import calcular_demanda_acs_cte_he4
-        acs_calc = calcular_demanda_acs_cte_he4(
-            numero_dormitorios=int(datos_dxf["numero_dormitorios"]),
-            provincia=provincia,
+    # 6.1b. Demanda diaria de ACS (CTE DB-HE 4) y Ventilación (CTE DB-HS 3) con PRIMACÍA NORMATIVA CTE
+    # Siempre prevalece el cálculo oficial del CTE; el Excel auxiliar (si existe) se usa solo como contraste.
+    acs_excel_ref = datos_excel_he4_hs3.get("demanda_acs_l_dia")
+    vent_excel_ref = datos_excel_he4_hs3.get("ventilacion_ren_h")
+    calculo_cte_he4: dict[str, Any] = {}
+    calculo_cte_hs3: dict[str, Any] = {}
+
+    sup_para_hs3 = (
+        float(datos_dxf["superficie_util_m2"])
+        if datos_dxf.get("valido") and datos_dxf.get("superficie_util_m2", 0) > 0
+        else (
+            float(datos_planos["superficie_util_total_detectada_m2"])
+            if datos_planos and datos_planos.get("superficie_util_total_detectada_m2", 0) > 0
+            else round(superficie_catastro * 0.85, 2)
         )
-        demanda_acs_detectada = acs_calc.get("demanda_diaria_litros_60c")
-        origen_acs = f"CTE DB-HE4 ({datos_dxf['numero_dormitorios']} dormitorios detectados en DXF)"
+    )
+    n_dorm_dxf = int(datos_dxf.get("numero_dormitorios", 0)) if datos_dxf.get("valido") else 0
+
+    if n_dorm_dxf > 0:
+        calculo_cte_he4 = calcular_acs_cte_db_he4(
+            numero_dormitorios=n_dorm_dxf,
+            provincia=provincia,
+            valor_excel_referencia_l_dia=acs_excel_ref,
+        )
+        demanda_acs_detectada = calculo_cte_he4["demanda_diaria_litros_60c"]
+        contraste_a = calculo_cte_he4.get("contraste_excel")
+        if contraste_a:
+            est_a = "coincide con Excel" if contraste_a["conforme_cte"] else f"prevalece CTE frente a Excel ({contraste_a['valor_excel_l_dia']} l/día)"
+            origen_acs = f"CTE DB-HE 4 ({n_dorm_dxf} dorm., {est_a})"
+        else:
+            origen_acs = f"CTE DB-HE 4 oficial ({n_dorm_dxf} dormitorios detectados en DXF)"
+
+        calculo_cte_hs3 = calcular_ventilacion_cte_db_hs3(
+            superficie_util_m2=sup_para_hs3,
+            altura_libre_m=altura_final,
+            numero_dormitorios=n_dorm_dxf,
+            valor_excel_referencia_ren_h=vent_excel_ref,
+        )
+        ventilacion_detectada = calculo_cte_hs3["ventilacion_ce3x_ren_h"]
+        contraste_v = calculo_cte_hs3.get("contraste_excel")
+        if contraste_v:
+            est_v = "coincide con Excel" if contraste_v["conforme_cte"] else f"prevalece CTE frente a Excel ({contraste_v['valor_excel_ren_h']} ren/h)"
+            origen_vent = f"CTE DB-HS 3 Tabla 2.1 ({n_dorm_dxf} dorm., {est_v})"
+        else:
+            origen_vent = f"CTE DB-HS 3 Tabla 2.1 oficial ({n_dorm_dxf} dorm., {sup_para_hs3} m² × {altura_final} m)"
+    else:
+        demanda_acs_detectada = acs_excel_ref
+        ventilacion_detectada = vent_excel_ref
+        origen_acs = (
+            f"Excel auxiliar {datos_excel_he4_hs3.get('fichero_excel')} (pendiente confirmar dormitorios CTE DB-HE 4)"
+            if acs_excel_ref is not None
+            else None
+        )
+        origen_vent = (
+            f"Excel auxiliar {datos_excel_he4_hs3.get('fichero_excel')} (pendiente confirmar dormitorios CTE DB-HS 3)"
+            if vent_excel_ref is not None
+            else None
+        )
 
     # 6.2. Detección de Orientaciones y Tipología (Fachadas vs Medianeras)
     t_low = texto_acumulado.lower()
@@ -770,6 +819,11 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
         "referencia_catastral_encontrada": rc_detectada,
         "datos_catastro_ovs": datos_catastro,
         "datos_dxf_extraidos": datos_dxf,
+        "calculo_normativo_cte": {
+            "primacia_normativa": "CTE oficial vigente (DB-HE 4 / DB-HS 3 / DA DB-HE/3)",
+            "db_he4_acs": calculo_cte_he4,
+            "db_hs3_ventilacion": calculo_cte_hs3,
+        },
         "datos_excel_he4_hs3": datos_excel_he4_hs3,
         "datos_planos_extraidos": datos_planos,
         "modelos_bim_extraidos": datos_bim,

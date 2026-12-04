@@ -169,7 +169,10 @@ def test_auditor_carpeta_estudio_real_dxf_y_excel(tmp_path: Path):
     assert d["superficie_util"] == 64.2
     assert d["altura_libre"] == 2.55
     assert d["demanda_acs_l_dia"] == 84.0
-    assert d["ventilacion_ren_h"] == 0.59
+    # Primacía normativa CTE DB-HS 3: para 64.20 m² × 2.55 m y 2 dorm. -> 86.4 / 163.71 = 0.53 ren/h
+    # (prevalece frente al Excel auxiliar desactualizado de 0.59 ren/h y registra la discrepancia)
+    assert d["ventilacion_ren_h"] == 0.53
+    assert aud["calculo_normativo_cte"]["db_hs3_ventilacion"]["contraste_excel"]["conforme_cte"] is False
     assert len(d["opacos_dxf"]) == 4
     assert len(d["huecos_dxf"]) == 3
 

@@ -219,10 +219,17 @@ def test_trials_and_tests():
     assert sh["valido"] is True
     assert sh["factor_sombra_verano"] < 0.80
 
-    # 6. Perfil de tecnico colegiado persistente
-    p = guardar_perfil_tecnico(nombre_tecnico="Jose Manuel Caamaño González", nif_tecnico="00000000Z", titulacion="Arquitecto Técnico")
-    assert p["valido"] is True
-    assert p["perfil"]["titulacion"] == "Arquitecto Técnico"
+    # 6. Perfil de tecnico colegiado persistente (aislado en fichero temporal para no sobrescribir el perfil del usuario)
+    from ce3x_mcp.services import technician_profile as _tp_mod
+    _orig_profile_path = _tp_mod.PROFILE_PATH
+    try:
+        with tempfile.TemporaryDirectory() as _tmp_prof_dir:
+            _tp_mod.PROFILE_PATH = os.path.join(_tmp_prof_dir, "perfil_test.json")
+            p = guardar_perfil_tecnico(nombre_tecnico="Técnico Test Colegiado", nif_tecnico="00000000Z", titulacion="Arquitecto Técnico")
+            assert p["valido"] is True
+            assert p["perfil"]["titulacion"] == "Arquitecto Técnico"
+    finally:
+        _tp_mod.PROFILE_PATH = _orig_profile_path
 
     # 7. Sombra de edificio enfrente (obstaculo remoto)
     obs = calcular_patron_sombras_edificio_colindante(distancia_edificio_m=12.0, altura_edificio_m=15.0)

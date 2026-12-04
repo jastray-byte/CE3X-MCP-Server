@@ -73,6 +73,15 @@ from ce3x_mcp.services.cte_climate import (
     estimar_transmitancias_por_ano,
     obtener_zona_climatica,
 )
+from ce3x_mcp.services.cte_normative_engine import (
+    calcular_acs_cte_db_he4 as calcular_acs_cte_db_he4_impl,
+)
+from ce3x_mcp.services.cte_normative_engine import (
+    calcular_puentes_termicos_da_db_he3 as calcular_puentes_termicos_da_db_he3_impl,
+)
+from ce3x_mcp.services.cte_normative_engine import (
+    calcular_ventilacion_cte_db_hs3 as calcular_ventilacion_cte_db_hs3_impl,
+)
 from ce3x_mcp.services.dxf_envelope_parser import (
     analizar_plano_dxf_envolvente as analizar_plano_dxf_envolvente_impl,
 )
@@ -100,9 +109,6 @@ from ce3x_mcp.services.smart_folder_auditor import (
 from ce3x_mcp.services.technician_profile import (
     guardar_perfil_tecnico,
     obtener_perfil_tecnico,
-)
-from ce3x_mcp.services.trials_and_tests import (
-    calcular_demanda_acs_cte_he4 as calcular_demanda_acs_cte_he4_impl,
 )
 from ce3x_mcp.services.trials_and_tests import (
     calcular_patron_sombras_edificio_colindante,
@@ -1270,27 +1276,101 @@ Comportamiento y efectos secundarios:
 
 @mcp.tool(description=DESC_DEMANDA_ACS, annotations={"read_only_hint": True, "idempotent_hint": True})
 def calcular_demanda_acs_cte_he4(
-    numero_dormitorios: Annotated[int, Field(description="Número de dormitorios de la vivienda (para residenciales privados).", ge=0)] = 3,
-    numero_personas: Annotated[float | None, Field(description="Número de personas u ocupantes directos calculados o previstos.")] = None,
-    provincia: Annotated[str, Field(description="Provincia donde se ubica el edificio para fijar la temperatura de agua de red (ej. 'Madrid', 'A Coruña', 'Sevilla').")] = "A Coruña",
-    tipo_edificio: Annotated[str, Field(description="Tipología de uso: 'ViviendaUnifamiliar', 'ViviendaBloque', 'Hotel_3_estrellas', 'Hospital', 'Residencia', 'Gimnasio'.")] = "ViviendaBloque"
+    numero_dormitorios: Annotated[int, Field(description="Número de dormitorios de la vivienda (0=estudio, 1..7+). Ignorado si se indica viviendas_por_dormitorios.", ge=0)] = 3,
+    numero_viviendas: Annotated[int, Field(description="Número de viviendas de esa categoría (sin límite). Por defecto 1.", ge=1)] = 1,
+    viviendas_por_dormitorios: Annotated[dict[str, int] | None, Field(description="Mezcla ilimitada de viviendas por categoría de dormitorios para bloques multifamiliares (ej. {'1': 6, '2': 18, '3': 24, '4': 8}).")] = None,
+    es_instalacion_centralizada: Annotated[bool, Field(description="Si True y hay >1 vivienda, aplica el factor de centralización f_c oficial del Anexo F CTE DB-HE 4.")] = False,
+    numero_personas: Annotated[float | None, Field(description="Número de personas u ocupantes directos (opcional).")] = None,
+    provincia: Annotated[str, Field(description="Provincia española para temperatura media del agua de red (UNE 94002 / CTE DB-HE 4).")] = "A Coruña",
+    tipo_edificio: Annotated[str, Field(description="Tipología residencial o uso terciario de Tabla a Anexo F ('ViviendaBloque', 'ViviendaUnifamiliar', 'hotel_3_estrellas', 'hospital_clinica', 'residencia', 'gimnasio', 'oficina', 'comercio', 'restaurante', etc.).")] = "ViviendaBloque",
+    unidades_terciario: Annotated[float | None, Field(description="Número de camas, usuarios, comidas o alumnos cuando tipo_edificio es terciario.")] = None,
+    valor_excel_referencia_l_dia: Annotated[float | None, Field(description="Valor opcional de una hoja Excel auxiliar para contrastarlo contra el mínimo reglamentario CTE (prevalece siempre el CTE).")] = None,
 ) -> dict[str, Any]:
-    """Cálculo reglamentario de demanda de ACS a 60 °C según CTE DB-HE4.
-    
-    Args:
-        numero_dormitorios: Número de dormitorios de la vivienda.
-        numero_personas: Ocupantes directos si se conocen.
-        provincia: Provincia española para temperatura del agua de red.
-        tipo_edificio: Tipología edificatoria CTE.
-        
-    Returns:
-        Diccionario con demanda diaria a 60 °C (litros/día), demanda energética anual (kWh/año) y temperatura de agua de red provincial.
-    """
-    return calcular_demanda_acs_cte_he4_impl(
+    """Cálculo reglamentario oficial de demanda de ACS a 60 °C según CTE DB-HE 4 (Anexo F), sin límite de viviendas ni categorías."""
+    return calcular_acs_cte_db_he4_impl(
         numero_dormitorios=numero_dormitorios,
+        numero_viviendas=numero_viviendas,
+        viviendas_por_dormitorios=viviendas_por_dormitorios,
+        es_instalacion_centralizada=es_instalacion_centralizada,
         numero_personas=numero_personas,
         provincia=provincia,
-        tipo_edificio=tipo_edificio
+        uso_terciario=tipo_edificio,
+        unidades_terciario=unidades_terciario,
+        valor_excel_referencia_l_dia=valor_excel_referencia_l_dia,
+    )
+
+
+DESC_VENTILACION_HS3 = """Calcula el caudal mínimo reglamentario de ventilación (l/s y m³/h) y la tasa de renovación horaria (ren/h para el panel Datos Generales de CE3X) conforme a la Tabla 2.1 oficial del CTE DB-HS 3, sin límite en el número ni mezcla de viviendas.
+
+Cuándo usar:
+    Invoque esta herramienta para obtener la tasa oficial de ventilación (`ren/h`) en viviendas individuales o edificios plurifamiliares completos (incluso sin disponer de hoja Excel externa) y para contrastar cualquier valor de hojas auxiliares haciendo prevalecer siempre el CTE.
+
+Comportamiento y efectos secundarios:
+    Operación analítica de solo lectura (Read-Only). No altera archivos."""
+
+@mcp.tool(description=DESC_VENTILACION_HS3, annotations={"read_only_hint": True, "idempotent_hint": True})
+def calcular_ventilacion_cte_hs3(
+    superficie_util_m2: Annotated[float, Field(description="Superficie útil habitable total del inmueble o bloque en m².", gt=0.0)],
+    altura_libre_m: Annotated[float, Field(description="Altura libre media de planta en metros. Por defecto 2.55 m.", gt=1.5, le=8.0)] = 2.55,
+    numero_dormitorios: Annotated[int, Field(description="Número de dormitorios de la vivienda (0=estudio, 1, 2, 3...). Ignorado si se pasa viviendas_por_dormitorios.", ge=0)] = 2,
+    viviendas_por_dormitorios: Annotated[dict[str, int] | None, Field(description="Mezcla ilimitada de viviendas por dormitorios para bloques completos (ej. {'1': 4, '2': 12, '3': 8}).")] = None,
+    num_locales_humedos_por_vivienda: Annotated[int | None, Field(description="Número opcional de locales húmedos por vivienda (cocina + baños/aseos). Si es None se aplica el mínimo reglamentario de Tabla 2.1.", ge=1)] = None,
+    valor_excel_referencia_ren_h: Annotated[float | None, Field(description="Valor opcional procedente de hoja Excel auxiliar para contrastarlo frente al CTE DB-HS 3 (prevalece siempre el CTE).")] = None,
+) -> dict[str, Any]:
+    """Cálculo normativo oficial de caudales de ventilación y ren/h según CTE DB-HS 3 Tabla 2.1."""
+    return calcular_ventilacion_cte_db_hs3_impl(
+        superficie_util_m2=superficie_util_m2,
+        altura_libre_m=altura_libre_m,
+        numero_dormitorios=numero_dormitorios,
+        viviendas_por_dormitorios=viviendas_por_dormitorios,
+        num_locales_humedos_por_vivienda=num_locales_humedos_por_vivienda,
+        valor_excel_referencia_ren_h=valor_excel_referencia_ren_h,
+    )
+
+
+DESC_PT_ATLAS_CTE = """Calcula la matriz completa de Puentes Térmicos conforme al Atlas oficial CTE DA DB-HE / 3 (pilares en fachada, frentes de forjado, cubiertas planas, suelos aire/terreno, esquinas salientes/entrantes, jambas, dinteles, alféizares y cajas de persiana) según la posición constructiva del aislamiento, y devuelve `puentes_termicos_ce3x` listos para inyectar en OBJ 4[2] de CE3X.
+
+Cuándo usar:
+    Invoque esta herramienta cuando desee calcular los puentes térmicos detallados conforme al Atlas oficial DA DB-HE / 3 del CTE (sustituyendo hojas Excel no oficiales) e incorporarlos directamente al archivo `.cex`.
+
+Comportamiento y efectos secundarios:
+    Operación analítica de solo lectura (Read-Only). No altera archivos."""
+
+@mcp.tool(description=DESC_PT_ATLAS_CTE, annotations={"read_only_hint": True, "idempotent_hint": True})
+def calcular_puentes_termicos_atlas_cte(
+    ano_construccion: Annotated[int, Field(description="Año de construcción del inmueble para inferir posición del aislamiento si no se indica explícitamente.", ge=1800, le=2050)] = 2004,
+    posicion_aislamiento: Annotated[str | None, Field(description="Posición constructiva del aislamiento en fachada: 'sin_aislamiento', 'aislamiento_camara', 'aislamiento_interior' o 'aislamiento_exterior' (SATE).")] = None,
+    encuentros: Annotated[list[dict[str, Any]] | None, Field(description="Lista opcional de encuentros específicos [{tipo, longitud_m, cerramiento_asociado, nombre, posicion_aislamiento, psi_w_mk}]. Tipos válidos: frente_forjado, cubierta_plana, suelo_aire, suelo_terreno, pilar_fachada, esquina_saliente, esquina_entrante, contorno_hueco_jamba, contorno_hueco_dintel, contorno_hueco_alfeizar, caja_persiana.")] = None,
+    perimetro_forjado_m: Annotated[float, Field(description="Longitud total de frentes de forjado en fachada (m).", ge=0.0)] = 0.0,
+    perimetro_cubierta_m: Annotated[float, Field(description="Longitud total de encuentro fachada-cubierta (m).", ge=0.0)] = 0.0,
+    perimetro_suelo_aire_m: Annotated[float, Field(description="Longitud total de encuentro fachada-suelo en contacto con aire exterior (m).", ge=0.0)] = 0.0,
+    perimetro_suelo_terreno_m: Annotated[float, Field(description="Longitud total de encuentro fachada-solera/terreno (m).", ge=0.0)] = 0.0,
+    longitud_pilares_m: Annotated[float, Field(description="Longitud total de pilares integrados en fachada (m).", ge=0.0)] = 0.0,
+    longitud_esquinas_salientes_m: Annotated[float, Field(description="Longitud total de esquinas salientes al exterior (m).", ge=0.0)] = 0.0,
+    longitud_esquinas_entrantes_m: Annotated[float, Field(description="Longitud total de esquinas entrantes al interior (m).", ge=0.0)] = 0.0,
+    longitud_jambas_m: Annotated[float, Field(description="Longitud total de jambas de huecos (m).", ge=0.0)] = 0.0,
+    longitud_dinteles_m: Annotated[float, Field(description="Longitud total de dinteles de huecos (m).", ge=0.0)] = 0.0,
+    longitud_alfeizares_m: Annotated[float, Field(description="Longitud total de alféizares de ventanas —excluir puertas— (m).", ge=0.0)] = 0.0,
+    longitud_cajas_persiana_m: Annotated[float, Field(description="Longitud total de cajas de persiana / capialzados (m).", ge=0.0)] = 0.0,
+    cerramiento_defecto: Annotated[str, Field(description="Nombre del cerramiento padre por defecto para la exportación a CE3X.")] = "Fachada Principal",
+) -> dict[str, Any]:
+    """Cálculo detallado de puentes térmicos conforme al Atlas oficial CTE DA DB-HE / 3."""
+    return calcular_puentes_termicos_da_db_he3_impl(
+        ano_construccion=ano_construccion,
+        posicion_aislamiento=posicion_aislamiento,
+        encuentros=encuentros,
+        perimetro_forjado_m=perimetro_forjado_m,
+        perimetro_cubierta_m=perimetro_cubierta_m,
+        perimetro_suelo_aire_m=perimetro_suelo_aire_m,
+        perimetro_suelo_terreno_m=perimetro_suelo_terreno_m,
+        longitud_pilares_m=longitud_pilares_m,
+        longitud_esquinas_salientes_m=longitud_esquinas_salientes_m,
+        longitud_esquinas_entrantes_m=longitud_esquinas_entrantes_m,
+        longitud_jambas_m=longitud_jambas_m,
+        longitud_dinteles_m=longitud_dinteles_m,
+        longitud_alfeizares_m=longitud_alfeizares_m,
+        longitud_cajas_persiana_m=longitud_cajas_persiana_m,
+        cerramiento_defecto=cerramiento_defecto,
     )
 
 
