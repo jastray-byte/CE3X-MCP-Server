@@ -1,5 +1,6 @@
+from typing import Any
+
 import requests
-from typing import Dict, Any, Optional
 
 PVGIS_API_URL = "https://re.jrc.ec.europa.eu/api/v5_2/PVcalc"
 
@@ -10,13 +11,13 @@ def calcular_produccion_solar_pvgis(
     inclinacion_grados: float = 35.0,
     azimut_grados: float = 0.0,
     perdidas_sistema_pct: float = 14.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Consulta la API oficial PVGIS de la Comisión Europea (JRC) para calcular
     la producción anual y mensual de energía solar fotovoltaica con datos satelitales SARAH-2.
     - azimut_grados: 0 para Sur, 90 para Oeste, -90 para Este, 180 para Norte.
     """
-    from ce3x_mcp.services.cache_manager import obtener_de_cache, guardar_en_cache
+    from ce3x_mcp.services.cache_manager import guardar_en_cache, obtener_de_cache
     cache_key = f"{latitud:.3f}_{longitud:.3f}_{potencia_pico_kw:.2f}_{inclinacion_grados:.1f}_{azimut_grados:.1f}_{perdidas_sistema_pct:.1f}"
     cached = obtener_de_cache("pvgis", cache_key)
     if cached:
@@ -77,6 +78,6 @@ def calcular_produccion_solar_pvgis(
             "estimado_fallback": True,
             "potencia_pico_kw": potencia_pico_kw,
             "produccion_anual_kwh": round(prod_est, 2),
-            "aviso": f"API PVGIS no disponible ({str(e)}), usando estimación analítica CTE"
+            "aviso": f"API PVGIS no disponible ({e!s}), usando estimación analítica CTE"
         }
 

@@ -5,10 +5,10 @@ titulación, colegio oficial, número de colegiado, domicilio, etc.) para que se
 automática y persistente en todos los archivos generados (.cex, XML oficial v3.0 y PDFs).
 """
 
-import os
 import json
+import os
 import re
-from typing import Dict, Any, Optional, Tuple, List
+from typing import Any
 
 PROFILE_PATH = os.path.join(os.path.expanduser("~"), ".ce3x_mcp_perfil_tecnico.json")
 
@@ -29,7 +29,7 @@ DEFAULT_PROFILE = {
     "perfil_personalizado": False
 }
 
-def obtener_perfil_tecnico() -> Dict[str, Any]:
+def obtener_perfil_tecnico() -> dict[str, Any]:
     """Carga el perfil oficial del técnico configurado o el predeterminado."""
     if os.path.exists(PROFILE_PATH):
         try:
@@ -43,7 +43,7 @@ def obtener_perfil_tecnico() -> Dict[str, Any]:
             pass
     return DEFAULT_PROFILE.copy()
 
-def verificar_perfil_tecnico(perfil: Dict[str, Any]) -> Tuple[bool, List[str]]:
+def verificar_perfil_tecnico(perfil: dict[str, Any]) -> tuple[bool, list[str]]:
     """Verifica si el perfil técnico contiene todos los datos preceptivos para el informe oficial."""
     campos_obligatorios = {
         "nombre_tecnico": "Nombre y apellidos del técnico",
@@ -68,7 +68,7 @@ def verificar_perfil_tecnico(perfil: Dict[str, Any]) -> Tuple[bool, List[str]]:
             faltantes.append(desc)
     return (len(faltantes) == 0, faltantes)
 
-def extraer_perfil_tecnico_de_texto(texto: str) -> Optional[Dict[str, Any]]:
+def extraer_perfil_tecnico_de_texto(texto: str) -> dict[str, Any] | None:
     """
     Extrae automáticamente los datos del técnico certificador a partir de notas de campo (NOTAS_VISITA.txt).
     Reconoce secciones como 'DATOS DEL TÉCNICO', 'TÉCNICO CERTIFICADOR', etc.
@@ -109,18 +109,18 @@ def guardar_perfil_tecnico(
     nombre_tecnico: str,
     nif_tecnico: str,
     titulacion: str = "Arquitecto Técnico",
-    colegio_profesional: Optional[str] = None,
-    numero_colegiado: Optional[str] = None,
-    razon_social: Optional[str] = None,
-    domicilio: Optional[str] = None,
-    municipio: Optional[str] = None,
-    provincia: Optional[str] = None,
-    codigo_postal: Optional[str] = None,
-    telefono: Optional[str] = None,
-    email: Optional[str] = None,
+    colegio_profesional: str | None = None,
+    numero_colegiado: str | None = None,
+    razon_social: str | None = None,
+    domicilio: str | None = None,
+    municipio: str | None = None,
+    provincia: str | None = None,
+    codigo_postal: str | None = None,
+    telefono: str | None = None,
+    email: str | None = None,
     comunidad_autonoma: str = "Galicia",
     **kwargs
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Guarda persistentemente todos los datos colegiales y profesionales del técnico certificador."""
     perfil = {
         "nombre_tecnico": nombre_tecnico,
@@ -149,6 +149,6 @@ def guardar_perfil_tecnico(
     except Exception as e:
         return {
             "valido": False,
-            "mensaje": f"Error al guardar perfil: {str(e)}",
+            "mensaje": f"Error al guardar perfil: {e!s}",
             "perfil": perfil
         }

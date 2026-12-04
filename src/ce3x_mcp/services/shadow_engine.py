@@ -16,12 +16,14 @@ Genera:
 
 from __future__ import annotations
 
+import base64
 import io
 import math
 import os
 import re
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional, Tuple
+import zlib
+from typing import Any
 
 import numpy as np
 import requests
@@ -45,13 +47,13 @@ _BAND_HOURS = (
     ((11, 12), (10, 11), (9, 10), (8, 9), (7, 8), (6, 7), (5, 6)),         # Banda 3: 14 celdas (34..47)
 )
 
-_CACHED_CELL_POLYS: Dict[bool, List[Polygon]] = {}
+_CACHED_CELL_POLYS: dict[bool, list[Polygon]] = {}
 
 
 # ==============================================================================
 # 1. COORDENADAS CATASTRALES OFICIALES Y DETECCIÓN DE HUSO UTM (TODA ESPAÑA)
 # ==============================================================================
-def _consultar_ovc_coordenadas(rc14: str, srs: str) -> Tuple[float, float, str]:
+def _consultar_ovc_coordenadas(rc14: str, srs: str) -> tuple[float, float, str]:
     resp = requests.get(
         CATASTRO_COORD_URL,
         params={"Provincia": "", "Municipio": "", "SRS": srs, "RC": rc14},
@@ -60,8 +62,8 @@ def _consultar_ovc_coordenadas(rc14: str, srs: str) -> Tuple[float, float, str]:
     )
     resp.raise_for_status()
     root = ET.fromstring(resp.content)  # nosec B314
-    xcen: Optional[float] = None
-    ycen: Optional[float] = None
+    xcen: float | None = None
+    ycen: float | None = None
     ldt = ""
     for el in root.iter():
         tag = el.tag.split("}")[-1]
@@ -76,11 +78,17 @@ def _consultar_ovc_coordenadas(rc14: str, srs: str) -> Tuple[float, float, str]:
     return xcen, ycen, ldt
 
 
-def refcat_a_coordenadas_oficiales(referencia_catastral: str) -> Dict[str, Any]:
-    """Obtiene lat/lon (EPSG:4326) y UTM proyectado (EPSG:25828/29/30/31) desde Catastro OVC."""
+def refcat_a_coordenadas_oficiales(referencia_catastral: str, usar_cache: bool = True) -> dict[str, Any]:
+    """Obtiene lat/lon (EPSG:4326) y UTM proyectado (EPSG:25828/29/30/31) desde Catastro OVC (con caché SQLite 30 días)."""
     rc14 = referencia_catastral.strip().upper()[:14]
     if len(rc14) < 14:
         raise ValueError(f"Referencia catastral inválida (se requieren al menos 14 caracteres): '{referencia_catastral}'")
+
+    if usar_cache:
+        from ce3x_mcp.services.cache_manager import obtener_de_cache
+        cached = obtener_de_cache("catastro_coords", rc14)
+        if cached:
+            return cached
 
     lon, lat, direccion = _consultar_ovc_coordenadas(rc14, "EPSG:4326")
     es_canarias = lat < 31.0
@@ -95,7 +103,7 @@ def refcat_a_coordenadas_oficiales(referencia_catastral: str) -> Dict[str, Any]:
 
     x_utm, y_utm, dir_utm = _consultar_ovc_coordenadas(rc14, f"EPSG:{epsg_utm}")
     en_galicia = (41.75 <= lat <= 43.85) and (-9.35 <= lon <= -6.70)
-    return {
+    res = {
         "refcat_14": rc14,
         "direccion": direccion or dir_utm or rc14,
         "latitud": round(lat, 6),
@@ -106,6 +114,56 @@ def refcat_a_coordenadas_oficiales(referencia_catastral: str) -> Dict[str, Any]:
         "es_canarias": es_canarias,
         "en_galicia": en_galicia,
     }
+    if usar_cache:
+        from ce3x_mcp.services.cache_manager import guardar_en_cache
+        guardar_en_cache("catastro_coords", rc14, res, ttl_segundos=2592000.0)
+    return res
+
+
+def _empaquetar_mdt_para_cache(mdt: dict[str, Any]) -> dict[str, Any]:
+    arr = np.asarray(mdt["grid"], dtype=np.float32)
+    comp = zlib.compress(arr.tobytes(), level=6)
+    return {
+        "grid_b64": base64.b64encode(comp).decode("ascii"),
+        "shape": [int(arr.shape[0]), int(arr.shape[1])],
+        "xmin": mdt["xmin"],
+        "ymin": mdt["ymin"],
+        "xmax": mdt["xmax"],
+        "ymax": mdt["ymax"],
+        "rows": mdt["rows"],
+        "cols": mdt["cols"],
+        "z_min": mdt["z_min"],
+        "z_max": mdt["z_max"],
+        "fuente": mdt["fuente"],
+    }
+
+
+def _desempaquetar_mdt_de_cache(data: dict[str, Any]) -> dict[str, Any]:
+    raw_bytes = zlib.decompress(base64.b64decode(data["grid_b64"]))
+    arr = np.frombuffer(raw_bytes, dtype=np.float32).reshape(tuple(data["shape"])).copy()
+    return {
+        "grid": arr,
+        "xmin": data["xmin"],
+        "ymin": data["ymin"],
+        "xmax": data["xmax"],
+        "ymax": data["ymax"],
+        "rows": data["rows"],
+        "cols": data["cols"],
+        "z_min": data["z_min"],
+        "z_max": data["z_max"],
+        "fuente": data["fuente"],
+    }
+
+
+def obtener_altitud_terreno_rc(referencia_catastral: str, usar_cache: bool = True) -> dict[str, Any]:
+    """Obtiene la cota oficial del terreno (MDT2 2 m IDEG en Galicia) a partir de una Referencia Catastral."""
+    coords = refcat_a_coordenadas_oficiales(referencia_catastral, usar_cache=usar_cache)
+    if coords["en_galicia"] and coords["epsg_utm"] == 25829:
+        x_c, y_c = coords["x_utm"], coords["y_utm"]
+        mdt = descargar_mdt2_galicia(x_c - 20.0, y_c - 20.0, x_c + 20.0, y_c + 20.0, step_m=2.0)
+        z = round(sample_mdt(mdt, x_c, y_c), 1)
+        return {"valido": True, "altitud_m": z, "fuente": mdt["fuente"], "coords": coords}
+    return {"valido": False, "altitud_m": None, "fuente": "Fuera de cobertura IDEG MDT2 Galicia", "coords": coords}
 
 
 # ==============================================================================
@@ -113,7 +171,7 @@ def refcat_a_coordenadas_oficiales(referencia_catastral: str) -> Dict[str, Any]:
 # ==============================================================================
 def descargar_mdt2_galicia(
     xmin: float, ymin: float, xmax: float, ymax: float, step_m: float = 2.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Descarga malla de elevaciones MDT2 (2 m) del IDEG de la Xunta de Galicia (EPSG:25829)."""
     cols = max(16, min(200, int(round((xmax - xmin) / step_m)) + 1))
     rows = max(16, min(200, int(round((ymax - ymin) / step_m)) + 1))
@@ -152,7 +210,7 @@ def descargar_mdt2_galicia(
     }
 
 
-def _crear_mdt_plano(xmin: float, ymin: float, xmax: float, ymax: float, z_const: float = 0.0) -> Dict[str, Any]:
+def _crear_mdt_plano(xmin: float, ymin: float, xmax: float, ymax: float, z_const: float = 0.0) -> dict[str, Any]:
     arr = np.full((16, 16), z_const, dtype=np.float32)
     return {
         "grid": arr,
@@ -168,7 +226,7 @@ def _crear_mdt_plano(xmin: float, ymin: float, xmax: float, ymax: float, z_const
     }
 
 
-def sample_mdt(mdt: Dict[str, Any], x: float, y: float) -> float:
+def sample_mdt(mdt: dict[str, Any], x: float, y: float) -> float:
     arr = mdt["grid"]
     rows, cols = arr.shape
     fx = (x - mdt["xmin"]) / max(1e-6, mdt["xmax"] - mdt["xmin"]) * (cols - 1)
@@ -192,7 +250,7 @@ def descargar_edificios_catastro_wfs(
     epsg_utm: int = 25829,
     altura_planta_m: float = 3.0,
     altura_peto_m: float = 1.0,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Descarga todos los cuerpos edificatorios (BU.BuildingPart) con sus plantas sobre rasante."""
     resp = requests.get(
         CATASTRO_WFS_BU,
@@ -209,7 +267,7 @@ def descargar_edificios_catastro_wfs(
     )
     resp.raise_for_status()
     root = ET.fromstring(resp.content)  # nosec B314
-    parts: List[Dict[str, Any]] = []
+    parts: list[dict[str, Any]] = []
     for bp in root.iter():
         if not bp.tag.endswith("BuildingPart"):
             continue
@@ -257,7 +315,7 @@ def descargar_edificios_catastro_wfs(
 # ==============================================================================
 def _ray_segment_dist(
     ox: float, oy: float, dx: float, dy: float, x1: float, y1: float, x2: float, y2: float
-) -> Optional[float]:
+) -> float | None:
     sx, sy = x2 - x1, y2 - y1
     denom = dx * sy - dy * sx
     if abs(denom) < 1e-10:
@@ -271,11 +329,11 @@ def _ray_segment_dist(
 
 
 def _simplify_horizon_rdp(
-    azs: List[int], elevs: List[float], az_min: int = -135, az_max: int = 135, tol_deg: float = 2.5
-) -> List[Tuple[int, float]]:
+    azs: list[int], elevs: list[float], az_min: int = -135, az_max: int = 135, tol_deg: float = 2.5
+) -> list[tuple[int, float]]:
     pts = [(a, e) for a, e in zip(azs, elevs) if az_min <= a <= az_max]
 
-    def rdp(seq: List[Tuple[int, float]]) -> List[Tuple[int, float]]:
+    def rdp(seq: list[tuple[int, float]]) -> list[tuple[int, float]]:
         if len(seq) <= 2:
             return seq
         x1, y1 = seq[0]
@@ -298,13 +356,13 @@ def _simplify_horizon_rdp(
 
 
 def construir_poligonos_ce3x(
-    vertices: List[Tuple[float, float]], elev_min_umbral: float = 2.0
-) -> List[List[float]]:
+    vertices: list[tuple[float, float]], elev_min_umbral: float = 2.0
+) -> list[list[float]]:
     """
     Convierte una poligonal simplificada [(az1, el1), (az2, el2), ...] en cuadriláteros
     nativos de CE3X v3.2: [az1, el1, az2, el2, az2, 0.0, az1, 0.0].
     """
-    poligonos: List[List[float]] = []
+    poligonos: list[list[float]] = []
     for (a1, e1), (a2, e2) in zip(vertices[:-1], vertices[1:]):
         if abs(a2 - a1) < 0.5:
             continue
@@ -322,18 +380,18 @@ def calcular_horizonte_sombras_360(
     obs_x: float,
     obs_y: float,
     obs_z: float,
-    mdt: Dict[str, Any],
-    building_parts: List[Dict[str, Any]],
+    mdt: dict[str, Any],
+    building_parts: list[dict[str, Any]],
     exclude_refcat: str = "",
     max_dist_m: float = 150.0,
     tol_simplificacion_deg: float = 2.5,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Calcula horizonte 360° en convenio CE3X (0°=Sur, -90°=Este, +90°=Oeste, ±180°=Norte)."""
     az_degs = list(range(-180, 181, 1))
-    elev_terrain: List[float] = []
-    elev_buildings: List[float] = []
-    elev_total: List[float] = []
-    hit_details: List[Optional[Dict[str, Any]]] = []
+    elev_terrain: list[float] = []
+    elev_buildings: list[float] = []
+    elev_total: list[float] = []
+    hit_details: list[dict[str, Any] | None] = []
 
     b_data = []
     for bp in building_parts:
@@ -361,8 +419,7 @@ def calcular_horizonte_sombras_360(
                 break
             zt = sample_mdt(mdt, px, py)
             ang = math.degrees(math.atan2(zt - obs_z, dist))
-            if ang > max_et:
-                max_et = ang
+            max_et = max(max_et, ang)
 
         max_eb = 0.0
         best_hit = None
@@ -429,7 +486,7 @@ def calcular_horizonte_sombras_360(
 # ==============================================================================
 # 4. MATRIZ EXACTA DE 48 SECTORES SOLARES CE3X v3.2 (INTERSECCIÓN SHAPELY)
 # ==============================================================================
-def _sun_az_el_ce3x(lat_deg: float, decl_deg: float, hour_sol: float) -> Tuple[float, float]:
+def _sun_az_el_ce3x(lat_deg: float, decl_deg: float, hour_sol: float) -> tuple[float, float]:
     """Devuelve (acimut_ce3x, elevacion_deg) con 0°=Sur, -90°=Este, +90°=Oeste."""
     phi = math.radians(lat_deg)
     d = math.radians(decl_deg)
@@ -442,17 +499,17 @@ def _sun_az_el_ce3x(lat_deg: float, decl_deg: float, hour_sol: float) -> Tuple[f
     return math.degrees(math.atan2(sin_az, cos_az)), el
 
 
-def _get_ce3x_48_cell_polygons(es_canarias: bool = False) -> List[Polygon]:
+def _get_ce3x_48_cell_polygons(es_canarias: bool = False) -> list[Polygon]:
     """Construye y cachea los 48 polígonos exactos de la Carta Solar CE3X v3.2."""
     if es_canarias in _CACHED_CELL_POLYS:
         return _CACHED_CELL_POLYS[es_canarias]
 
     lat_deg = 28.0 if es_canarias else 39.5
-    cells: List[Polygon] = []
+    cells: list[Polygon] = []
     for b_idx, (d0, d1) in enumerate(zip(_DECL_EDGES[:-1], _DECL_EDGES[1:])):
         for h0, h1 in _BAND_HOURS[b_idx]:
             for ha, hb in ((h0, h1), (24.0 - h1, 24.0 - h0)):
-                ring: List[Tuple[float, float]] = []
+                ring: list[tuple[float, float]] = []
                 for k in range(7):
                     az, el = _sun_az_el_ce3x(lat_deg, d0, ha + (hb - ha) * k / 6.0)
                     ring.append((az, max(0.0, el)))
@@ -475,8 +532,8 @@ def _get_ce3x_48_cell_polygons(es_canarias: bool = False) -> List[Polygon]:
 
 
 def calcular_matriz_48_sectores_ce3x(
-    poligonos_ce3x: List[List[float]], es_canarias: bool = False
-) -> List[int]:
+    poligonos_ce3x: list[list[float]], es_canarias: bool = False
+) -> list[int]:
     """
     Calcula el vector oficial de 48 enteros (0..100%) que CE3X v3.2 almacena en OBJ 10
     para la simulación de sombreamiento solar directo.
@@ -503,7 +560,7 @@ def calcular_matriz_48_sectores_ce3x(
 
     obs_union = unary_union(obs_polys)
     cells = _get_ce3x_48_cell_polygons(es_canarias=es_canarias)
-    matriz: List[int] = []
+    matriz: list[int] = []
     for cell in cells:
         if cell.is_empty or cell.area <= 1e-9:
             matriz.append(0)
@@ -518,7 +575,7 @@ def calcular_matriz_48_sectores_ce3x(
 # 5. LÁMINA GRÁFICA DE CARTA SOLAR CE3X (PNG AUDITABLE)
 # ==============================================================================
 def renderizar_carta_solar_ce3x_png(
-    profile: Dict[str, Any],
+    profile: dict[str, Any],
     lat_deg: float,
     titulo_ubicacion: str,
     desc_observador: str,
@@ -693,36 +750,60 @@ def calcular_patron_sombras_real_desde_rc(
     altura_planta_m: float = 3.0,
     altura_peto_m: float = 1.0,
     radio_m: float = 150.0,
-    nombre_patron: Optional[str] = None,
-    ruta_carta_solar_png: Optional[str] = None,
+    nombre_patron: str | None = None,
+    ruta_carta_solar_png: str | None = None,
     tol_simplificacion_deg: float = 2.5,
-) -> Dict[str, Any]:
+    usar_cache: bool = True,
+) -> dict[str, Any]:
     """
     Calcula el patrón de sombras real completo (polígonos CE3X + matriz de 48 sectores
     + carta solar PNG opcional) para cualquier referencia catastral en España.
+    Usa caché persistente SQLite (TTL 30 días) para el entorno 3D (Catastro BU + MDT2),
+    permitiendo recalcular múltiples plantas del mismo edificio en < 0,2 s.
     """
-    coords = refcat_a_coordenadas_oficiales(referencia_catastral)
+    coords = refcat_a_coordenadas_oficiales(referencia_catastral, usar_cache=usar_cache)
     x_c, y_c = coords["x_utm"], coords["y_utm"]
     xmin, ymin, xmax, ymax = x_c - radio_m, y_c - radio_m, x_c + radio_m, y_c + radio_m
 
-    fuentes = [f"Catastro OVC (EPSG:{coords['epsg_utm']})", "Catastro INSPIRE WFS (BU.BuildingPart)"]
-    if coords["en_galicia"] and coords["epsg_utm"] == 25829:
-        try:
-            mdt = descargar_mdt2_galicia(xmin, ymin, xmax, ymax, step_m=2.0)
-            fuentes.append(mdt["fuente"])
-        except Exception:
+    cache_key = f"{coords['refcat_14']}|r={int(round(radio_m))}|hp={altura_planta_m:.2f}|pt={altura_peto_m:.2f}"
+    cache_hit = False
+    cached_env = None
+    if usar_cache:
+        from ce3x_mcp.services.cache_manager import obtener_de_cache
+        cached_env = obtener_de_cache("sombras_entorno", cache_key)
+
+    if cached_env:
+        cache_hit = True
+        mdt = _desempaquetar_mdt_de_cache(cached_env["mdt"])
+        parts = cached_env["parts"]
+        fuentes = list(cached_env["fuentes"])
+    else:
+        fuentes = [f"Catastro OVC (EPSG:{coords['epsg_utm']})", "Catastro INSPIRE WFS (BU.BuildingPart)"]
+        if coords["en_galicia"] and coords["epsg_utm"] == 25829:
+            try:
+                mdt = descargar_mdt2_galicia(xmin, ymin, xmax, ymax, step_m=2.0)
+                fuentes.append(mdt["fuente"])
+            except Exception:
+                mdt = _crear_mdt_plano(xmin, ymin, xmax, ymax, z_const=0.0)
+                fuentes.append(mdt["fuente"])
+        else:
             mdt = _crear_mdt_plano(xmin, ymin, xmax, ymax, z_const=0.0)
             fuentes.append(mdt["fuente"])
-    else:
-        mdt = _crear_mdt_plano(xmin, ymin, xmax, ymax, z_const=0.0)
-        fuentes.append(mdt["fuente"])
 
-    parts = descargar_edificios_catastro_wfs(
-        xmin, ymin, xmax, ymax,
-        epsg_utm=coords["epsg_utm"],
-        altura_planta_m=altura_planta_m,
-        altura_peto_m=altura_peto_m,
-    )
+        parts = descargar_edificios_catastro_wfs(
+            xmin, ymin, xmax, ymax,
+            epsg_utm=coords["epsg_utm"],
+            altura_planta_m=altura_planta_m,
+            altura_peto_m=altura_peto_m,
+        )
+        if usar_cache:
+            from ce3x_mcp.services.cache_manager import guardar_en_cache
+            guardar_en_cache(
+                "sombras_entorno",
+                cache_key,
+                {"mdt": _empaquetar_mdt_para_cache(mdt), "parts": parts, "fuentes": fuentes},
+                ttl_segundos=2592000.0,
+            )
 
     z_terreno = sample_mdt(mdt, x_c, y_c)
     altura_obs_sobre_rasante = max(1.5, (max(0, planta_observador) + 0.5) * altura_planta_m)
@@ -756,6 +837,7 @@ def calcular_patron_sombras_real_desde_rc(
 
     return {
         "valido": True,
+        "cache_hit": cache_hit,
         "referencia_catastral": coords["refcat_14"],
         "direccion": coords["direccion"],
         "latitud": coords["latitud"],

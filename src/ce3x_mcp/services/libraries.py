@@ -4,9 +4,9 @@ Contiene arquetipos oficiales y normativos del parque edificatorio español
 (Pre-1979, NBE-CT-79, CTE DB-HE 2006, 2013, 2019) según IDAE y CE3X.
 """
 
-from typing import Dict, Any, List
+from typing import Any
 
-CATALOGO_MUROS_FACHADA: Dict[str, Dict[str, Any]] = {
+CATALOGO_MUROS_FACHADA: dict[str, dict[str, Any]] = {
     "MURO_PIEDRA_TRADICIONAL": {
         "nombre": "Muro tradicional de mampostería o sillería de piedra (Galicia/Norte)",
         "periodo": "Pre-1979",
@@ -49,7 +49,7 @@ CATALOGO_MUROS_FACHADA: Dict[str, Dict[str, Any]] = {
     }
 }
 
-CATALOGO_VIDRIOS: Dict[str, Dict[str, Any]] = {
+CATALOGO_VIDRIOS: dict[str, dict[str, Any]] = {
     "SIMPLE_MONOLITICO_4MM": {
         "nombre": "Vidrio monolítico simple (4 mm)",
         "transmitancia_Ug": 5.70,
@@ -87,7 +87,7 @@ CATALOGO_VIDRIOS: Dict[str, Dict[str, Any]] = {
     }
 }
 
-CATALOGO_MARCOS_CARPINTERIA: Dict[str, Dict[str, Any]] = {
+CATALOGO_MARCOS_CARPINTERIA: dict[str, dict[str, Any]] = {
     "METALICO_SIN_RPT": {
         "nombre": "Marco metálico de aluminio sin rotura de puente térmico (marco frío)",
         "transmitancia_Uf": 5.70,
@@ -126,7 +126,7 @@ CATALOGO_MARCOS_CARPINTERIA: Dict[str, Dict[str, Any]] = {
     }
 }
 
-def inferir_solucion_envolvente_por_ano(ano_construccion: int, region: str = "Norte") -> Dict[str, Any]:
+def inferir_solucion_envolvente_por_ano(ano_construccion: int, region: str = "Norte") -> dict[str, Any]:
     """
     Deduce automáticamente la solución constructiva más probable de envolvente
     según la fecha de edificación y la región bioclimática.

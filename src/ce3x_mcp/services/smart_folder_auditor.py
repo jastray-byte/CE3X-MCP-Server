@@ -8,30 +8,35 @@ completa de entregables oficiales.
 import os
 import re
 import shutil
-from typing import Dict, Any, List, Optional
+from typing import Any
+
 import pymupdf as fitz
 
-from ce3x_mcp.services.catastro import consultar_catastro_por_rc
-from ce3x_mcp.services.cte_climate import (
-    obtener_zona_climatica,
-    estimar_transmitancias_por_ano,
-    calcular_calificacion_energetica_simplificada
-)
-from ce3x_mcp.services.libraries import inferir_solucion_envolvente_por_ano
-from ce3x_mcp.services.plan_parser import analizar_plano_distribucion_pdf
-from ce3x_mcp.services.equipment_parser import analizar_datos_equipo_climatizacion
-from ce3x_mcp.services.cex_codec import guardar_fichero_cex_completo
-from ce3x_mcp.services.xml_builder import generar_xml_oficial_30
-from ce3x_mcp.services.pdf_compiler import compilar_pdf_desde_xml
-from ce3x_mcp.services.improvement_engine import calcular_paquetes_medidas_mejora
-from ce3x_mcp.services.nextgen_report import generar_informe_justificativo_nextgen
-from ce3x_mcp.services.technician_profile import obtener_perfil_tecnico, guardar_perfil_tecnico, verificar_perfil_tecnico, extraer_perfil_tecnico_de_texto
 from ce3x_mcp.core.models import (
-    ProyectoCertificacion,
     DatosAdministrativos,
     DatosGenerales,
-    ResultadoCalificacion
+    ProyectoCertificacion,
+    ResultadoCalificacion,
 )
+from ce3x_mcp.services.catastro import consultar_catastro_por_rc
+from ce3x_mcp.services.cex_codec import guardar_fichero_cex_completo
+from ce3x_mcp.services.cte_climate import (
+    calcular_calificacion_energetica_simplificada,
+    obtener_zona_climatica,
+)
+from ce3x_mcp.services.equipment_parser import analizar_datos_equipo_climatizacion
+from ce3x_mcp.services.improvement_engine import calcular_paquetes_medidas_mejora
+from ce3x_mcp.services.libraries import inferir_solucion_envolvente_por_ano
+from ce3x_mcp.services.nextgen_report import generar_informe_justificativo_nextgen
+from ce3x_mcp.services.pdf_compiler import compilar_pdf_desde_xml
+from ce3x_mcp.services.plan_parser import analizar_plano_distribucion_pdf
+from ce3x_mcp.services.technician_profile import (
+    extraer_perfil_tecnico_de_texto,
+    guardar_perfil_tecnico,
+    obtener_perfil_tecnico,
+    verificar_perfil_tecnico,
+)
+from ce3x_mcp.services.xml_builder import generar_xml_oficial_30
 
 REGEX_RC_20 = re.compile(r"(?<![0-9A-Z])([0-9]{7}[A-Z]{2}[0-9]{4}[A-Z]{1}[0-9]{4}[A-Z]{2})(?![0-9A-Z])")
 REGEX_CP = re.compile(r"\b(0[1-9]|[1-4][0-9]|5[0-2])[0-9]{3}\b")
@@ -120,7 +125,7 @@ def mover_archivo_seguro(src: str, dst_dir: str) -> str:
         shutil.move(src, dest)
     return dest
 
-def extraer_huecos_de_texto(texto: str) -> List[Dict[str, Any]]:
+def extraer_huecos_de_texto(texto: str) -> list[dict[str, Any]]:
     """Extrae las dimensiones de ventanas y balconeras acotadas en notas técnicas."""
     huecos = []
     if not texto:
@@ -154,7 +159,7 @@ def extraer_huecos_de_texto(texto: str) -> List[Dict[str, Any]]:
             })
     return huecos
 
-def organizar_carpeta_visita(ruta_carpeta: str) -> Dict[str, Any]:
+def organizar_carpeta_visita(ruta_carpeta: str) -> dict[str, Any]:
     """
     Crea la estructura estándar de 5 carpetas y clasifica automáticamente los archivos:
     - INFORMACION/   -> Notas de visita, Referencia Catastral, apuntes y datos.
@@ -312,7 +317,7 @@ def compilar_informe_mejoras_pdf(
         print(f"Error generando PDF de mejoras: {e}")
         return False
 
-def auditar_carpeta_inmueble(ruta_carpeta: str) -> Dict[str, Any]:
+def auditar_carpeta_inmueble(ruta_carpeta: str) -> dict[str, Any]:
     """
     Escanea exhaustivamente la carpeta del inmueble, clasifica los archivos disponibles en
     las 5 categorías estándar (INFORMACION, PLANOS, FOTOS, INSTALACIONES, CERTIFICADO),
@@ -693,13 +698,13 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> Dict[str, Any]:
 def certificar_inmueble_desde_carpeta(
     ruta_carpeta: str,
     orientacion_principal: str = "Sur",
-    tipo_calefaccion: Optional[str] = None,
-    tipo_acs: Optional[str] = None,
-    nombre_edificio: Optional[str] = None,
-    progress_callback: Optional[Any] = None,
+    tipo_calefaccion: str | None = None,
+    tipo_acs: str | None = None,
+    nombre_edificio: str | None = None,
+    progress_callback: Any | None = None,
     incluir_sombras_reales: bool = False,
     planta_observador: int = 1,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Ejecuta el ciclo integral de certificación automática a partir de la carpeta de visita:
     Crea automáticamente la subcarpeta 'CERTIFICADO/' dentro de la carpeta del proyecto y genera:
@@ -747,7 +752,9 @@ def certificar_inmueble_desde_carpeta(
     carta_solar_path = None
     if incluir_sombras_reales and rc and rc != "00000000000000000000":
         try:
-            from ce3x_mcp.services.shadow_engine import calcular_patron_sombras_real_desde_rc
+            from ce3x_mcp.services.shadow_engine import (
+                calcular_patron_sombras_real_desde_rc,
+            )
             carta_solar_path = os.path.join(out_dir, "Carta_Solar_Sombras_CE3X.png")
             resumen_sombras_reales = calcular_patron_sombras_real_desde_rc(
                 referencia_catastral=rc,
@@ -758,6 +765,35 @@ def certificar_inmueble_desde_carpeta(
                 patrones_sombra_lista = [resumen_sombras_reales["patron_ce3x"]]
         except Exception as e:
             resumen_sombras_reales = {"valido": False, "aviso": f"No se pudieron calcular sombras reales: {e}"}
+
+    # Construir instalaciones reales para OBJ 5 si se conocen calefacción o ACS
+    instalaciones_cex = None
+    calef_ok = calef and calef not in ("Pendiente_Confirmacion", "Desconocido")
+    acs_ok = acs and acs not in ("Pendiente_Confirmacion", "Desconocido")
+    if calef_ok or acs_ok:
+        instalaciones_cex = []
+        if calef_ok and acs_ok and str(calef).lower() == str(acs).lower() and "aeroterm" not in str(calef).lower() and "bomba" not in str(calef).lower():
+            instalaciones_cex.append({
+                "nombre": f"Sistema Mixto {calef}",
+                "tipo_servicio": "MixtoCalACS",
+                "tecnologia": str(calef),
+                "cobertura_pct": 100.0,
+            })
+        else:
+            if calef_ok:
+                instalaciones_cex.append({
+                    "nombre": f"Sistema Calefacción {calef}",
+                    "tipo_servicio": "Calefaccion",
+                    "tecnologia": str(calef),
+                    "cobertura_pct": 100.0,
+                })
+            if acs_ok:
+                instalaciones_cex.append({
+                    "nombre": f"Sistema ACS {acs}",
+                    "tipo_servicio": "ACS",
+                    "tecnologia": str(acs),
+                    "cobertura_pct": 100.0,
+                })
 
     cex_path = os.path.join(out_dir, "Proyecto_CE3X.cex")
     guardar_fichero_cex_completo(
@@ -786,6 +822,7 @@ def certificar_inmueble_desde_carpeta(
         razon_social=perfil["razon_social"],
         tipo_edificio="Vivienda dentro de un bloque",
         patrones_sombra=patrones_sombra_lista,
+        instalaciones=instalaciones_cex,
     )
 
     # 3. Generar Archivo XML Oficial 3.0
@@ -913,7 +950,7 @@ def certificar_inmueble_desde_carpeta(
 
     return {
         "estado": "completado_exitoso",
-        "mensaje": f"Paquete oficial de certificación generado exitosamente en la subcarpeta CERTIFICADO/",
+        "mensaje": "Paquete oficial de certificación generado exitosamente en la subcarpeta CERTIFICADO/",
         "carpeta_entrega": out_dir,
         "calificacion_obtenida": calc["calificacion_global_emisiones"],
         "entregables": {

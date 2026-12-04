@@ -5,13 +5,14 @@ ensayos de estanqueidad Blower Door (UNE-EN ISO 9972), cálculo de puentes térm
 lineales (DA DB-HE / 3) y contraste con facturación energética real.
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Any
+
 
 def registrar_visita_e_inspeccion(
     fecha_visita: str,
-    pruebas_realizadas: Optional[List[str]] = None,
-    observaciones_tecnicas: Optional[str] = None
-) -> Dict[str, Any]:
+    pruebas_realizadas: list[str] | None = None,
+    observaciones_tecnicas: str | None = None
+) -> dict[str, Any]:
     """
     Registra formalmente la visita presencial obligatoria exigida por el Art. 8 del RD 390/2021
     y genera el bloque documental oficial para el Anexo IV del Certificado de Eficiencia Energética.
@@ -43,7 +44,7 @@ def registrar_ensayo_blower_door(
     volumen_neto_m3: float,
     superficie_envolvente_m2: float,
     caudal_50pa_m3h: float
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Procesa un ensayo de estanqueidad al aire según norma UNE-EN ISO 9972 (Blower Door)
     y calcula el valor n50, q50 y la tasa de renovación equivalente para el motor CE3X.
@@ -76,7 +77,7 @@ def calcular_puentes_termicos_cte(
     perimetro_forjado_m: float,
     perimetro_huecos_m: float,
     longitud_pilares_m: float = 0.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Calcula las transmitancias térmicas lineales (psi en W/m·K) y la pérdida térmica
     global asociada a puentes térmicos según el catálogo oficial del CTE (DA DB-HE / 3).
@@ -114,7 +115,7 @@ def contrastar_facturas_reales(
     electricidad_real_kwh: float,
     gas_natural_real_kwh: float = 0.0,
     gasoleo_real_litros: float = 0.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compara el consumo real de energía de los últimos 12 meses frente a la demanda
     teórica calculada en el modelo de CE3X, detectando desviaciones de uso.
@@ -146,7 +147,7 @@ def calcular_sombras_estacionales_hueco(
     retranqueo_m: float = 0.0,
     vuelo_voladizo_m: float = 0.0,
     tiene_toldo: bool = False
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Calcula los factores de sombra estacionales (verano e invierno) y el factor solar
     modificado del hueco conforme a las tablas y fórmulas oficiales del CTE DB-HE y CE3X.
@@ -190,12 +191,13 @@ def calcular_sombras_estacionales_hueco(
 
 import math
 
+
 def calcular_patron_sombras_edificio_colindante(
     distancia_edificio_m: float,
     altura_edificio_m: float,
     orientacion_fachada: str = "Sur",
-    descripcion_obstaculo: Optional[str] = None
-) -> Dict[str, Any]:
+    descripcion_obstaculo: str | None = None
+) -> dict[str, Any]:
     """
     Calcula el angulo de elevacion de obstaculo remoto (edificio enfrente o colindante)
     y el factor reductor de radiacion solar F_sh segun la tabla oficial de obstaculos de CE3X y CTE DB-HE.
@@ -239,8 +241,8 @@ def estimar_parametros_terciario_comercial(
     tipo_actividad: str = "Comercio",
     superficie_util_m2: float = 100.0,
     tipo_luminaria: str = "LED",
-    nivel_iluminacion_lux: Optional[float] = None
-) -> Dict[str, Any]:
+    nivel_iluminacion_lux: float | None = None
+) -> dict[str, Any]:
     """
     Calcula los parametros obligatorios de CE3X para uso Pequeno Terciario / Locales Comerciales:
     potencia de iluminacion instalada (W/m2), VEEI objetivo segun CTE DB-HE 3 y tasa de ventilacion segun RITE.
@@ -315,7 +317,7 @@ def registrar_ensayo_flujometria_termica_iso9869(
     temp_exterior_media_c: float,
     duracion_ensayo_horas: float = 72.0,
     elemento_analizado: str = "Fachada principal"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Calcula la transmitancia termica real U (W/m2K) de un cerramiento a partir
     de un ensayo in situ de flujometria termica con sondas de contacto segun norma UNE-EN ISO 9869-1.
@@ -356,7 +358,7 @@ def calcular_transmitancia_ventana_iso10077(
     u_marco_w_m2k: float,
     fraccion_marco: float = 0.25,
     tipo_intercalario: str = "termicamente_mejorado"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Calcula la transmitancia termica total Uw (W/m2K) de una ventana conforme a la norma oficial
     UNE-EN ISO 10077-1 (metodo de componentes: vidrio Ug, marco Uf e intercalario Psi_g) para CE3X.
@@ -408,10 +410,10 @@ def calcular_transmitancia_ventana_iso10077(
 
 def calcular_demanda_acs_cte_he4(
     numero_dormitorios: int = 3,
-    numero_personas: Optional[float] = None,
+    numero_personas: float | None = None,
     provincia: str = "A Coruña",
     tipo_edificio: str = "ViviendaBloque"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Calcula la demanda de referencia de Agua Caliente Sanitaria (ACS) a 60 C en litros/dia
     y la demanda energetica anual en kWh/ano segun las especificaciones del CTE DB-HE 4 y CE3X.

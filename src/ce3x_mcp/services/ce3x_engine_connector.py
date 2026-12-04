@@ -7,11 +7,11 @@ y carga las bases de datos de escalas oficiales y edificios de referencia de Loc
 import os
 import subprocess
 import xml.etree.ElementTree as ET
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Any
 
 DEFAULT_CE3X_DIR = r"C:\Program Files (x86)\CE3Xv3.2"
 
-def detectar_directorio_ce3x(directorio_personalizado: Optional[str] = None) -> Optional[str]:
+def detectar_directorio_ce3x(directorio_personalizado: str | None = None) -> str | None:
     """Detecta el directorio raíz de la instalación oficial de CE3X v3.2."""
     candidatos = [
         directorio_personalizado,
@@ -25,7 +25,7 @@ def detectar_directorio_ce3x(directorio_personalizado: Optional[str] = None) -> 
             return c
     return None
 
-def verificar_instalacion_ce3x(directorio_ce3x: Optional[str] = None) -> Dict[str, Any]:
+def verificar_instalacion_ce3x(directorio_ce3x: str | None = None) -> dict[str, Any]:
     """
     Verifica de forma exhaustiva la integridad de la instalación local de CE3X v3.2,
     sus motores de cálculo, módulos de exportación oficial y dependencias auxiliares.
@@ -115,7 +115,7 @@ def verificar_instalacion_ce3x(directorio_ce3x: Optional[str] = None) -> Dict[st
         )
     }
 
-def obtener_escalas_oficiales_zona(zona_climatica: str, tipologia: str = "Unifamiliar", directorio_ce3x: Optional[str] = None) -> Dict[str, Any]:
+def obtener_escalas_oficiales_zona(zona_climatica: str, tipologia: str = "Unifamiliar", directorio_ce3x: str | None = None) -> dict[str, Any]:
     """
     Lee directamente de 'Escala/Localidades.xml' los límites de escala oficiales (A a G)
     y los consumos del edificio de referencia oficial para la zona climática y tipología especificadas.
@@ -155,7 +155,7 @@ def obtener_escalas_oficiales_zona(zona_climatica: str, tipologia: str = "Unifam
     if tipo_node is None:
         tipo_node = loc.find("Tipo")
 
-    def parse_limites(nombre_limite: str) -> Dict[str, float]:
+    def parse_limites(nombre_limite: str) -> dict[str, float]:
         node = tipo_node.find(f".//Limites[@nombre='{nombre_limite}']")
         if node is None:
             return {}
@@ -191,7 +191,7 @@ def obtener_escalas_oficiales_zona(zona_climatica: str, tipologia: str = "Unifam
         "edificio_referencia_existente": valores_ref
     }
 
-def asignar_letra_segun_limites(valor: float, limites: Dict[str, float]) -> str:
+def asignar_letra_segun_limites(valor: float, limites: dict[str, float]) -> str:
     """Asigna la letra (A a G) estrictamente según los límites de corte oficiales de CE3X."""
     if not limites:
         return "G"

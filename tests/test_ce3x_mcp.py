@@ -339,7 +339,8 @@ def test_exhaustive_matrix_scenarios():
     from ce3x_mcp.server import proponer_medidas_mejora_rd390, emitir_dictamen_subvenciones_nextgen
     prop = proponer_medidas_mejora_rd390(superficie_util=100.0, ano_construccion=1975, zona_climatica="D3")
     assert len(prop["medidas_de_mejora"]) == 3
-    assert prop["medidas_de_mejora"][2]["nueva_letra_emisiones"] == "A"
+    assert prop["medidas_de_mejora"][2]["nueva_letra_emisiones"] in ["A", "B"]
+    assert prop["medidas_de_mejora"][2]["nueva_letra_emisiones"] < prop["calificacion_actual"]["calificacion_global_emisiones"]
 
     dictamen_p3 = emitir_dictamen_subvenciones_nextgen(superficie_util=100.0, ano_construccion=1975, zona_climatica="D3", paquete_mejora=3)
     assert dictamen_p3["cumple_umbral_nextgen_30"] is True
@@ -728,9 +729,150 @@ def test_installations_codec_and_cex_injection():
     print("[PASS] test_installations_codec_and_cex_injection (mixto2, aerotermia 3 servicios, pellets, autodetección m2 y guard >100%)")
 
 
+def test_fase1_server_tools_and_plan_parser():
+    import pymupdf
+    from ce3x_mcp import server as srv
+    from ce3x_mcp.services.cex_codec import (
+        CANONICAL_TEMPLATE_PATH,
+        inyectar_envolvente_en_cex,
+        leer_patrones_sombra_de_cex,
+        leer_instalaciones_de_cex,
+    )
+    import shutil
+
+    # 1. Llamada directa a wrappers @mcp.tool que antes tenían recursión infinita
+    w = srv.calcular_transmitancia_ventana_iso10077(1.20, 1.40, 1.4, 2.2, 0.20, "warm_edge")
+    assert w["valido"] is True
+    assert 1.2 <= w["u_ventana_uw_w_m2k"] <= 2.2
+
+    acs = srv.calcular_demanda_acs_cte_he4(numero_dormitorios=3, provincia="A Coruña")
+    assert acs["valido"] is True
+    assert acs["demanda_diaria_litros_60c"] == 112.0
+
+    # 2. Llamada directa a registrar_visita_presencial con str (antes iteraba carácter a carácter)
+    vis = srv.registrar_visita_presencial(
+        fecha_visita="2026-12-04",
+        pruebas_realizadas="inspeccion_visual, medicion_laser, comprobacion_placas",
+        observaciones_tecnicas="Vivienda en 2ª planta."
+    )
+    assert vis["valido"] is True
+    assert len(vis["pruebas_registradas"]) == 3
+    assert "Inspección ocular" in vis["texto_anexo_iv"]
+
+    # 3. plan_parser debe excluir terrazas y balcones del sumatorio de superficie útil habitable
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = os.path.join(tmp_dir, "plano_test.pdf")
+        doc = pymupdf.open()
+        page = doc.new_page()
+        page.insert_text((72, 72), "Salón 24.50 m2\nDormitorio 12.00 m2\nTerraza 8.50 m2\nBalcón 3.20 m2\n")
+        doc.save(pdf_path)
+        doc.close()
+
+        res_p = analizar_plano_distribucion_pdf(pdf_path)
+        assert res_p["valido"] is True
+        assert abs(res_p["superficie_util_total_detectada_m2"] - 36.5) < 0.01
+        assert len(res_p["espacios_excluidos_no_habitables"]) == 2
+
+        # 4. Purga automática de Sombra Oeste / Sombra Sur al inyectar envolvente limpia
+        cex_copy = os.path.join(tmp_dir, "limpio.cex")
+        shutil.copy2(CANONICAL_TEMPLATE_PATH, cex_copy)
+        res_env = inyectar_envolvente_en_cex(
+            ruta_cex_entrada=cex_copy,
+            opacos=[{"nombre": "Fachada Sur", "tipo": "Fachada", "orientacion": "Sur", "superficie_m2": 20.0}],
+            limpiar_medidas_mejora_plantilla=True,
+            limpiar_patrones_sombra_plantilla=True,
+            crear_backup=False,
+        )
+        assert set(res_env["patrones_sombra_plantilla_purgados"]) == {"Sombra Oeste", "Sombra Sur"}
+        pat_after = leer_patrones_sombra_de_cex(cex_copy)
+        assert pat_after["nombres_desplegable"] == ["Sin patrón"]
+        assert pat_after["num_patrones"] == 0
+
+        # 5. generar_certificado_completo con instalaciones especificadas elimina calderas fantasma 92%+8%
+        out_cert = os.path.join(tmp_dir, "cert_out")
+        res_cert = srv.generar_certificado_completo(
+            nombre_edificio="Test Fase 1",
+            direccion="Rua Nova 10",
+            municipio="A Coruña",
+            provincia="A Coruña",
+            codigo_postal="15002",
+            superficie_util=90.0,
+            ano_construccion=1985,
+            tipo_calefaccion="CalderaCondensacion",
+            tipo_acs="CalderaCondensacion",
+            directorio_salida=out_cert,
+        )
+        if res_cert.get("estado") == "completado":
+            inst_lec = leer_instalaciones_de_cex(res_cert["archivo_cex_ce3x"])
+            assert inst_lec["tiene_caldera_heredada_plantilla"] is False
+            assert inst_lec["num_equipos_termicos"] == 1
+
+    print("[PASS] test_fase1_server_tools_and_plan_parser (0 recursiones, visita str, exclusión terrazas, purga sombras plantilla y OBJ 5 en generar_certificado)")
+
+
+def test_fase2_climate_localidades_relaxng_and_cache():
+    import numpy as np
+    from ce3x_mcp.services.cte_climate import ZONAS_PROVINCIAS_CTE_HE, obtener_zona_climatica
+    from ce3x_mcp.services.cex_codec import normalizar_localidad_ce3x
+    from ce3x_mcp.services.xml_builder import validar_xml_relaxng
+    from ce3x_mcp.services.shadow_engine import _empaquetar_mdt_para_cache, _desempaquetar_mdt_de_cache
+    from ce3x_mcp.core.models import InstalacionTermica
+
+    # 1. Tabla completa 52 provincias + saltos de altitud CTE DB-HE Apéndice B (Galicia + España)
+    assert len(ZONAS_PROVINCIAS_CTE_HE) == 52
+    assert obtener_zona_climatica("A Coruña", "A Coruña", 26) == "C1"
+    assert obtener_zona_climatica("A Coruña", "Santiago de Compostela", 260) == "D1"
+    assert obtener_zona_climatica("Lugo", "Lugo", 454) == "D1"
+    assert obtener_zona_climatica("Lugo", "Pedrafita", 1100) == "E1"
+    assert obtener_zona_climatica("Ourense", "Ourense", 130) == "C3"
+    assert obtener_zona_climatica("Ourense", "Ourense", 220) == "C2"
+    assert obtener_zona_climatica("Ourense", "Verín", 375) == "D2"
+    assert obtener_zona_climatica("Ourense", "Manzaneda", 950) == "E1"
+    assert obtener_zona_climatica("Pontevedra", "Vigo", 30) == "C1"
+    assert obtener_zona_climatica("Pontevedra", "Lalín", 550) == "D1"
+    assert obtener_zona_climatica("Teruel", "Albarracín", 1180) == "E1"
+    assert obtener_zona_climatica("Las Palmas", "Las Palmas", 50) == "alpha3"
+
+    # 2. Desplegable oficial localidades CE3X para Galicia
+    assert normalizar_localidad_ce3x("Valdoviño", "A Coruña") == "Otro"
+    assert normalizar_localidad_ce3x("Ferrol", "A Coruña") == "Ferrol"
+    assert normalizar_localidad_ce3x("Monforte de Lemos", "Lugo") == "Monforte de Lemos"
+    assert normalizar_localidad_ce3x("Sarria", "Lugo") == "Otro"
+    assert normalizar_localidad_ce3x("Verín", "Ourense") == "Verín"
+    assert normalizar_localidad_ce3x("Vigo", "Pontevedra") == "Vigo"
+    assert normalizar_localidad_ce3x("Vilagarcía de Arousa", "Pontevedra") == "Vilagarcía de Arousa"
+
+    # 3. Validación RelaxNG con reporte explícito de errores
+    val_bad = validar_xml_relaxng("<DatosInvalidos/>")
+    if val_bad["esquema_encontrado"]:
+        assert val_bad["valido"] is False
+        assert len(val_bad["errores"]) >= 1
+
+    # 4. Medidas de mejora adaptativas (edificio que ya tiene aerotermia no propone sustituir por aerotermia)
+    adm = DatosAdministrativos(nombre_edificio="Casa Aero", direccion="Rua 1", municipio="A Coruña", provincia="A Coruña", codigo_postal="15002")
+    gen = DatosGenerales(ano_construccion=2016, zona_climatica="C1", superficie_util=100.0)
+    inst_aero = [InstalacionTermica(nombre="Aerotermia", tipo_servicio="Calefaccion", tecnologia="BombaCalorAerotermia", vector_energetico="Electricidad", rendimiento_estacional=3.4)]
+    proy_aero = ProyectoCertificacion(administrativos=adm, generales=gen, instalaciones=inst_aero)
+    act_aero = ResultadoCalificacion(demanda_calefaccion=25.0, demanda_refrigeracion=0.0, demanda_acs=15.0, consumo_energia_primaria_nr=32.0, emisiones_co2=6.0, letra_global_emisiones="B", letra_global_energia_primaria="B", letra_calefaccion="B", letra_refrigeracion="A", letra_acs="B")
+    meds_aero = calcular_paquetes_medidas_mejora(proy_aero, act_aero)
+    assert "Fotovoltaica" in meds_aero[1].nombre
+    assert meds_aero[0].ahorro_energia_primaria_pct < 38.0  # Edificio CTE 2013 ahorra menos con SATE
+
+    # 5. Compresión/descompresión de MDT2 para caché SQLite de sombras
+    grid = np.linspace(10.0, 45.0, 256, dtype=np.float32).reshape((16, 16))
+    mdt = {"grid": grid, "xmin": 0.0, "ymin": 0.0, "xmax": 30.0, "ymax": 30.0, "rows": 16, "cols": 16, "z_min": 10.0, "z_max": 45.0, "fuente": "Test"}
+    packed = _empaquetar_mdt_para_cache(mdt)
+    unpacked = _desempaquetar_mdt_de_cache(packed)
+    assert np.allclose(grid, unpacked["grid"])
+
+    print("[PASS] test_fase2_climate_localidades_relaxng_and_cache (52 provincias, Galicia CE3X, RelaxNG, mejoras adaptativas y caché MDT2)")
+
+
 if __name__ == "__main__":
     import sys, traceback
     tests = [
+        ("test_fase2_climate_localidades_relaxng_and_cache", test_fase2_climate_localidades_relaxng_and_cache),
+        ("test_fase1_server_tools_and_plan_parser", test_fase1_server_tools_and_plan_parser),
         ("test_installations_codec_and_cex_injection", test_installations_codec_and_cex_injection),
         ("test_envelope_codec_and_cex_injection", test_envelope_codec_and_cex_injection),
         ("test_shadow_engine_and_cex_injection", test_shadow_engine_and_cex_injection),

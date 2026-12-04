@@ -3,8 +3,12 @@ Módulo oficial de datos climáticos CTE DB-HE, factores de paso IDAE
 y motor de cálculo de demandas y consumos conectado con las escalas oficiales de CE3X v3.2.
 """
 
-from typing import Dict, Any, List, Tuple, Optional
-from ce3x_mcp.services.ce3x_engine_connector import obtener_escalas_oficiales_zona, asignar_letra_segun_limites
+from typing import Any
+
+from ce3x_mcp.services.ce3x_engine_connector import (
+    asignar_letra_segun_limites,
+    obtener_escalas_oficiales_zona,
+)
 
 # Factores de paso oficiales del IDAE / MITERD (Actualización vigente)
 FACTORES_PASO = {
@@ -30,32 +34,83 @@ FACTORES_PASO = {
     }
 }
 
-# Tabla simplificada de zonas climáticas de capitales de provincia de referencia (CTE DB-HE)
-ZONAS_CAPITALES: Dict[str, str] = {
-    "A Coruña": "C1",
-    "Lugo": "D1",
-    "Ourense": "C2",
-    "Pontevedra": "C1",
-    "Madrid": "D3",
-    "Barcelona": "C2",
-    "Valencia": "B3",
-    "Sevilla": "B4",
-    "Málaga": "A3",
-    "Zaragoza": "D3",
-    "Bilbao": "C1",
-    "Valladolid": "D2",
-    "Oviedo": "D1",
-    "Santander": "C1",
-    "Burgos": "E1",
-    "Granada": "D3",
-    "Toledo": "C3",
-    "Palma de Mallorca": "B3",
-    "Las Palmas de Gran Canaria": "alpha3",
-    "Santa Cruz de Tenerife": "alpha3"
+# Tabla oficial CTE DB-HE Apéndice B (52 provincias y ciudades autónomas):
+# Cada provincia mapea a una lista ordenada de (altitud_max_m_inclusive, zona_climatica).
+# Se mantiene ZONAS_CAPITALES como alias de compatibilidad con la zona de capital/base.
+ZONAS_PROVINCIAS_CTE_HE: dict[str, list[tuple[float, str]]] = {
+    "A Coruña": [(200, "C1"), (9999, "D1")],
+    "Álava": [(750, "D1"), (9999, "E1")],
+    "Albacete": [(650, "C3"), (950, "D3"), (9999, "E1")],
+    "Alicante": [(250, "B4"), (650, "C3"), (9999, "D3")],
+    "Almería": [(100, "A4"), (400, "B4"), (750, "C3"), (1100, "D3"), (9999, "E1")],
+    "Asturias": [(200, "C1"), (600, "D1"), (9999, "E1")],
+    "Ávila": [(1000, "D2"), (9999, "E1")],
+    "Badajoz": [(400, "C4"), (700, "C3"), (9999, "D3")],
+    "Illes Balears": [(200, "B3"), (9999, "C3")],
+    "Barcelona": [(250, "C2"), (650, "D2"), (9999, "E1")],
+    "Burgos": [(800, "D1"), (9999, "E1")],
+    "Cáceres": [(550, "C4"), (850, "D3"), (9999, "E1")],
+    "Cádiz": [(200, "A3"), (500, "B3"), (9999, "C3")],
+    "Cantabria": [(200, "C1"), (650, "D1"), (9999, "E1")],
+    "Castellón": [(200, "B3"), (600, "C3"), (1000, "D2"), (9999, "E1")],
+    "Ceuta": [(9999, "B3")],
+    "Ciudad Real": [(650, "D3"), (9999, "E1")],
+    "Córdoba": [(200, "B4"), (550, "C4"), (9999, "D3")],
+    "Cuenca": [(1000, "D3"), (9999, "E1")],
+    "Girona": [(200, "C2"), (600, "D2"), (9999, "E1")],
+    "Granada": [(150, "A4"), (450, "B4"), (800, "C3"), (1150, "D3"), (9999, "E1")],
+    "Guadalajara": [(950, "D3"), (9999, "E1")],
+    "Guipúzcoa": [(400, "C1"), (750, "D1"), (9999, "E1")],
+    "Huelva": [(250, "A4"), (550, "B4"), (9999, "C3")],
+    "Huesca": [(450, "D3"), (850, "D2"), (9999, "E1")],
+    "Jaén": [(450, "C4"), (850, "D3"), (9999, "E1")],
+    "La Rioja": [(550, "D2"), (9999, "E1")],
+    "Las Palmas": [(350, "alpha3"), (750, "A3"), (1150, "B3"), (9999, "C2")],
+    "León": [(9999, "E1")],
+    "Lleida": [(450, "D3"), (800, "D2"), (9999, "E1")],
+    "Lugo": [(500, "D1"), (9999, "E1")],
+    "Madrid": [(800, "D3"), (1050, "D2"), (9999, "E1")],
+    "Málaga": [(200, "A3"), (500, "B3"), (850, "C3"), (9999, "D3")],
+    "Melilla": [(9999, "A3")],
+    "Murcia": [(200, "B3"), (550, "C3"), (9999, "D3")],
+    "Navarra": [(550, "D1"), (9999, "E1")],
+    "Ourense": [(150, "C3"), (300, "C2"), (800, "D2"), (9999, "E1")],
+    "Palencia": [(800, "D1"), (9999, "E1")],
+    "Pontevedra": [(350, "C1"), (9999, "D1")],
+    "Salamanca": [(900, "D2"), (9999, "E1")],
+    "Santa Cruz de Tenerife": [(350, "alpha3"), (750, "A3"), (1150, "B3"), (9999, "C2")],
+    "Segovia": [(1000, "D2"), (9999, "E1")],
+    "Sevilla": [(250, "B4"), (550, "C4"), (9999, "D3")],
+    "Soria": [(9999, "E1")],
+    "Tarragona": [(250, "B3"), (600, "C3"), (9999, "D2")],
+    "Teruel": [(900, "D2"), (9999, "E1")],
+    "Toledo": [(550, "C4"), (800, "D3"), (9999, "E1")],
+    "Valencia": [(200, "B3"), (600, "C3"), (9999, "D2")],
+    "Valladolid": [(850, "D2"), (9999, "E1")],
+    "Vizcaya": [(300, "C1"), (700, "D1"), (9999, "E1")],
+    "Zamora": [(850, "D2"), (9999, "E1")],
+    "Zaragoza": [(550, "D3"), (900, "D2"), (9999, "E1")],
 }
 
+_PROV_ALIAS_CLIMA: dict[str, str] = {
+    "coruña": "A Coruña", "coruna": "A Coruña", "a coruna": "A Coruña", "la coruña": "A Coruña",
+    "alava": "Álava", "araba": "Álava",
+    "avila": "Ávila",
+    "baleares": "Illes Balears", "palma": "Illes Balears", "mallorca": "Illes Balears",
+    "caceres": "Cáceres", "cadiz": "Cádiz", "castellon": "Castellón", "cordoba": "Córdoba",
+    "gerona": "Girona", "gipuzkoa": "Guipúzcoa", "guipuzcoa": "Guipúzcoa",
+    "jaen": "Jaén", "rioja": "La Rioja", "logroño": "La Rioja", "logrono": "La Rioja",
+    "leon": "León", "lerida": "Lleida", "malaga": "Málaga",
+    "orense": "Ourense", "oviedo": "Asturias", "santander": "Cantabria",
+    "tenerife": "Santa Cruz de Tenerife", "gran canaria": "Las Palmas",
+    "bilbao": "Vizcaya", "bizkaia": "Vizcaya", "san sebastian": "Guipúzcoa", "vitoria": "Álava",
+    "pamplona": "Navarra", "valencia": "Valencia",
+}
+
+ZONAS_CAPITALES: dict[str, str] = {prov: tramos[0][1] for prov, tramos in ZONAS_PROVINCIAS_CTE_HE.items()}
+
 # Transmitancias U por defecto (W/m²K) según periodo normativo y zona (Manual Fundamentos CE3X)
-U_DEFECTO_FACHADA: Dict[str, float] = {
+U_DEFECTO_FACHADA: dict[str, float] = {
     "Anterior1979": 1.80,
     "NBE_CT_79": 1.20,
     "CTE_2006": 0.66,
@@ -63,7 +118,7 @@ U_DEFECTO_FACHADA: Dict[str, float] = {
     "CTE_2019": 0.35
 }
 
-U_DEFECTO_CUBIERTA: Dict[str, float] = {
+U_DEFECTO_CUBIERTA: dict[str, float] = {
     "Anterior1979": 2.20,
     "NBE_CT_79": 1.10,
     "CTE_2006": 0.45,
@@ -71,7 +126,7 @@ U_DEFECTO_CUBIERTA: Dict[str, float] = {
     "CTE_2019": 0.28
 }
 
-U_DEFECTO_HUECO: Dict[str, float] = {
+U_DEFECTO_HUECO: dict[str, float] = {
     "Anterior1979": 5.70,   # Vidrio simple marco metálico sin RPT
     "NBE_CT_79": 3.80,      # Vidrio simple marco madera o doble básico
     "CTE_2006": 2.80,       # Doble estándar marco con RPT
@@ -79,19 +134,40 @@ U_DEFECTO_HUECO: Dict[str, float] = {
     "CTE_2019": 1.60        # Doble bajo emisivo PVC/RPT
 }
 
-def obtener_zona_climatica(provincia: str, municipio: str, altitud_m: float = 0.0) -> str:
-    """
-    Determina la zona climática CTE según la provincia y corrección por altitud.
-    """
-    prov_limpia = provincia.strip().title()
-    for cap, zona in ZONAS_CAPITALES.items():
-        if cap.lower() in prov_limpia.lower() or prov_limpia.lower() in cap.lower():
-            if altitud_m > 800 and zona.startswith("D"):
-                return "E1"
-            return zona
-    return "C1"
+def _resolver_provincia_clima(provincia: str, municipio: str = "") -> str | None:
+    for raw in (provincia, municipio):
+        txt = (raw or "").strip()
+        if not txt:
+            continue
+        low = txt.lower()
+        for p_ofi in ZONAS_PROVINCIAS_CTE_HE:
+            if p_ofi.lower() == low:
+                return p_ofi
+        for alias, p_ofi in _PROV_ALIAS_CLIMA.items():
+            if alias in low:
+                return p_ofi
+        for p_ofi in ZONAS_PROVINCIAS_CTE_HE:
+            if p_ofi.lower() in low or low in p_ofi.lower():
+                return p_ofi
+    return None
 
-def estimar_transmitancias_por_ano(ano: int, zona_climatica: str) -> Dict[str, float]:
+
+def obtener_zona_climatica(provincia: str, municipio: str = "", altitud_m: float = 0.0) -> str:
+    """
+    Determina la zona climática oficial del CTE DB-HE (Apéndice B) para las 52 provincias
+    españolas aplicando los tramos oficiales de altitud sobre el nivel del mar (h en m).
+    """
+    prov_key = _resolver_provincia_clima(provincia, municipio)
+    if not prov_key:
+        return "C1"
+    h = max(0.0, float(altitud_m or 0.0))
+    tramos = ZONAS_PROVINCIAS_CTE_HE[prov_key]
+    for max_h, zona in tramos:
+        if h <= max_h:
+            return zona
+    return tramos[-1][1]
+
+def estimar_transmitancias_por_ano(ano: int, zona_climatica: str) -> dict[str, float]:
     """
     Estima las transmitancias térmicas por defecto según el año de construcción.
     """
@@ -117,10 +193,10 @@ def calcular_calificacion_energetica_simplificada(
     superficie_util: float,
     ano_construccion: int,
     zona_climatica: str = "C1",
-    tipo_calefaccion: Optional[str] = None,
-    tipo_acs: Optional[str] = None,
+    tipo_calefaccion: str | None = None,
+    tipo_acs: str | None = None,
     tipologia: str = "Bloque"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Calcula la demanda energética estimada, consumo de energía primaria no renovable,
     emisiones de CO2 y asigna las letras de calificación energética oficiales (A a G)

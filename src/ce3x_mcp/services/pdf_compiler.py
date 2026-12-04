@@ -1,7 +1,6 @@
 import os
-import subprocess
 import shutil
-from typing import Optional, Tuple
+import subprocess
 
 XML2CERT_DEFAULT_PATH = r"C:\Program Files (x86)\CE3Xv3.2\moduloXML\xmlcert_20260703\xml2cert.exe"
 JAVA_KNOWN_PATHS = [
@@ -9,7 +8,7 @@ JAVA_KNOWN_PATHS = [
     r"C:\Program Files\Android\Android Studio1\jbr\bin\java.exe"
 ]
 
-def compilar_pdf_desde_xml(xml_path: str, output_dir: str, xml2cert_bin: Optional[str] = None) -> Tuple[bool, str]:
+def compilar_pdf_desde_xml(xml_path: str, output_dir: str, xml2cert_bin: str | None = None) -> tuple[bool, str]:
     """
     Compila el archivo XML oficial a un documento PDF oficial utilizando xml2cert (Typst).
     """
@@ -62,6 +61,6 @@ def compilar_pdf_desde_xml(xml_path: str, output_dir: str, xml2cert_bin: Optiona
         else:
             return False, f"Error de xml2cert (código {proc.returncode}): {proc.stderr}"
     except Exception as e:
-        return False, f"Excepción al ejecutar xml2cert: {str(e)}"
+        return False, f"Excepción al ejecutar xml2cert: {e!s}"
 
 

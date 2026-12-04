@@ -5,12 +5,12 @@ almacenando en disco las respuestas de la Sede Electrónica del Catastro (OVC)
 y del simulador solar satelital PVGIS de la Comisión Europea.
 """
 
+import json
 import os
 import sqlite3
-import json
-import time
 import tempfile
-from typing import Optional, Dict, Any
+import time
+from typing import Any
 
 DEFAULT_CACHE_DIR = os.path.expanduser(os.path.join("~", ".ce3x_mcp"))
 DEFAULT_DB_PATH = os.path.join(DEFAULT_CACHE_DIR, "cache.db")
@@ -28,7 +28,7 @@ def obtener_ruta_db() -> str:
         os.makedirs(tmp_dir, exist_ok=True)
         return os.path.join(tmp_dir, "cache.db")
 
-def inicializar_bd(db_path: Optional[str] = None) -> sqlite3.Connection:
+def inicializar_bd(db_path: str | None = None) -> sqlite3.Connection:
     """Inicializa la base de datos con modo WAL para alta concurrencia."""
     path = db_path or obtener_ruta_db()
     conn = sqlite3.connect(path, timeout=5.0)
@@ -46,7 +46,7 @@ def inicializar_bd(db_path: Optional[str] = None) -> sqlite3.Connection:
     conn.commit()
     return conn
 
-def obtener_de_cache(categoria: str, clave: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def obtener_de_cache(categoria: str, clave: str, db_path: str | None = None) -> dict[str, Any] | None:
     """
     Recupera un objeto JSON de la caché si existe y no ha expirado su TTL.
     """
@@ -80,9 +80,9 @@ def obtener_de_cache(categoria: str, clave: str, db_path: Optional[str] = None) 
 def guardar_en_cache(
     categoria: str,
     clave: str,
-    datos: Dict[str, Any],
+    datos: dict[str, Any],
     ttl_segundos: float = 2592000.0, # 30 días por defecto
-    db_path: Optional[str] = None
+    db_path: str | None = None
 ) -> bool:
     """
     Almacena de forma persistente un objeto en la caché con su TTL.
@@ -107,7 +107,7 @@ def guardar_en_cache(
         if conn:
             conn.close()
 
-def purgar_cache_expirada(db_path: Optional[str] = None) -> int:
+def purgar_cache_expirada(db_path: str | None = None) -> int:
     """Elimina todas las entradas cuyo TTL haya expirado."""
     conn = None
     try:
@@ -121,7 +121,7 @@ def purgar_cache_expirada(db_path: Optional[str] = None) -> int:
         if conn:
             conn.close()
 
-def obtener_estadisticas_cache(db_path: Optional[str] = None) -> Dict[str, Any]:
+def obtener_estadisticas_cache(db_path: str | None = None) -> dict[str, Any]:
     """Devuelve estadísticas del almacén de caché local."""
     conn = None
     try:
@@ -143,7 +143,7 @@ def obtener_estadisticas_cache(db_path: Optional[str] = None) -> Dict[str, Any]:
         if conn:
             conn.close()
 
-def vaciar_cache_completa(categoria: Optional[str] = None, db_path: Optional[str] = None) -> int:
+def vaciar_cache_completa(categoria: str | None = None, db_path: str | None = None) -> int:
     """Vacía las entradas de la caché (de una categoría concreta o todas)."""
     conn = None
     try:

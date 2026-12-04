@@ -1,12 +1,18 @@
-from typing import Dict, Any, List, Optional
-from ce3x_mcp.core.models import ProyectoCertificacion, ResultadoCalificacion, MedidaMejora
+from typing import Any
+
+from ce3x_mcp.core.models import (
+    MedidaMejora,
+    ProyectoCertificacion,
+    ResultadoCalificacion,
+)
+
 
 def generar_informe_justificativo_nextgen(
     proyecto: ProyectoCertificacion,
     calificacion_inicial: ResultadoCalificacion,
     medida_seleccionada: MedidaMejora,
-    todas_las_medidas: Optional[List[MedidaMejora]] = None
-) -> Dict[str, Any]:
+    todas_las_medidas: list[MedidaMejora] | None = None
+) -> dict[str, Any]:
     """
     Genera el Documento Técnico Oficial de Medidas de Mejora de la Eficiencia Energética (RD 390/2021)
     y Dictamen Justificativo de Ayudas Públicas (Fondos Next Generation EU - RD 853/2021)

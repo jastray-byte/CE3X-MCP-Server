@@ -5,13 +5,15 @@ Construye XMLs limpios y estructurados que eliminan todo dato fantasma de planti
 y los valida estrictamente contra el esquema RelaxNG oficial del Ministerio.
 """
 
+import datetime
 import os
 import re
 import uuid
-import datetime
 import xml.etree.ElementTree as ET
-import lxml.etree as etree
-from typing import Optional, Dict, Any, List
+from typing import Any
+
+from lxml import etree
+
 from ce3x_mcp.core.models import ProyectoCertificacion, ResultadoCalificacion
 
 OFFICIAL_XML_TEMPLATE_PATH = r"C:\Program Files (x86)\CE3Xv3.2\moduloXML\xmlcert_20260703\examples\Ejemplo30_Informe.xml"
@@ -124,7 +126,7 @@ def normalizar_titulacion(tit: str) -> str:
 def generar_xml_oficial_30(
     proyecto: ProyectoCertificacion,
     resultado: ResultadoCalificacion,
-    template_path: Optional[str] = None
+    template_path: str | None = None
 ) -> str:
     """
     Genera el archivo XML oficial conforme a DatosEnergeticosDelEdificio version 3.0.
@@ -344,7 +346,9 @@ def generar_xml_oficial_30(
         
         paquetes = proyecto.medidas_mejora
         if not paquetes:
-            from ce3x_mcp.services.improvement_engine import calcular_paquetes_medidas_mejora
+            from ce3x_mcp.services.improvement_engine import (
+                calcular_paquetes_medidas_mejora,
+            )
             paquetes = calcular_paquetes_medidas_mejora(proyecto, resultado)
             
         def _map_coste_rng(coste: float) -> str:
@@ -430,16 +434,43 @@ def generar_xml_oficial_30(
             ET.SubElement(sec, "Justificacion").text = "data:text/html,Se recomienda abordar en primera fase la reducción pasiva de demanda en envolvente térmica, seguida de la renovación de equipos a aerotermia y la incorporación final de generación renovable solar fotovoltaica."
 
     xml_str = ET.tostring(root, encoding="utf-8").decode("utf-8")
-
-    # Validación final contra RelaxNG con lxml
-    if os.path.exists(OFFICIAL_RELAXNG_SCHEMA):
-        try:
-            schema_doc = etree.parse(OFFICIAL_RELAXNG_SCHEMA)
-            relaxng = etree.RelaxNG(schema_doc)
-            xml_doc = etree.fromstring(xml_str.encode("utf-8"))
-            if not relaxng.validate(xml_doc):
-                pass
-        except Exception:
-            pass
-
     return xml_str
+
+
+def validar_xml_relaxng(
+    xml_str: str,
+    schema_path: str | None = None,
+) -> dict[str, Any]:
+    """
+    Valida un XML DatosEnergeticosDelEdificio v3.0 contra el esquema oficial RelaxNG del Ministerio
+    y devuelve el resultado real junto con los errores detallados si existieran.
+    """
+    rng_path = schema_path or OFFICIAL_RELAXNG_SCHEMA
+    if not os.path.exists(rng_path):
+        return {
+            "valido": None,
+            "esquema_encontrado": False,
+            "esquema": rng_path,
+            "errores": ["Esquema RelaxNG oficial no encontrado localmente."],
+        }
+    try:
+        schema_doc = etree.parse(rng_path)
+        relaxng = etree.RelaxNG(schema_doc)
+        xml_doc = etree.fromstring(xml_str.encode("utf-8"))
+        ok = bool(relaxng.validate(xml_doc))
+        errores = [str(e) for e in relaxng.error_log][:15] if not ok else []
+        return {
+            "valido": ok,
+            "esquema_encontrado": True,
+            "esquema": rng_path,
+            "num_errores": len(errores),
+            "errores": errores,
+        }
+    except Exception as e:
+        return {
+            "valido": False,
+            "esquema_encontrado": True,
+            "esquema": rng_path,
+            "num_errores": 1,
+            "errores": [f"Error de parseo/validación RelaxNG: {e}"],
+        }

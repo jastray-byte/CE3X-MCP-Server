@@ -18,7 +18,8 @@ Regla de rigor:
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 
 # ==============================================================================
@@ -31,7 +32,7 @@ class AsciiStr(str):
 class CE3XInstance:
     """Representa una instancia Python 2 old-style (opcode `(i<mod>\\n<cls>\\n...b`)."""
 
-    def __init__(self, module: str, cls_name: str, state: Dict[str, Any]):
+    def __init__(self, module: str, cls_name: str, state: dict[str, Any]):
         self.module = module
         self.cls_name = cls_name
         self.state = state
@@ -47,7 +48,7 @@ class CE3XProtocol0Writer:
     """
 
     def __init__(self) -> None:
-        self._buf: List[bytes] = []
+        self._buf: list[bytes] = []
         self._memo: int = 0
 
     def _next_memo(self) -> bytes:
@@ -81,7 +82,7 @@ class CE3XProtocol0Writer:
         elif isinstance(obj, int):
             self._buf.append(f"I{obj}\r\n".encode("ascii"))
         elif isinstance(obj, float):
-            self._buf.append(f"F{repr(float(obj))}\r\n".encode("ascii"))
+            self._buf.append(f"F{float(obj)!r}\r\n".encode("ascii"))
         elif isinstance(obj, AsciiStr):
             self._buf.append(self._enc_ascii_str(obj))
             self._buf.append(self._next_memo())
@@ -212,19 +213,19 @@ def construir_cerramiento_opaco_ce3x(
     nombre: str,
     tipo: str = "Fachada",
     orientacion: str = "Sur",
-    superficie_m2: Optional[float] = None,
-    longitud_m: Optional[float] = None,
-    altura_m: Optional[float] = None,
+    superficie_m2: float | None = None,
+    longitud_m: float | None = None,
+    altura_m: float | None = None,
     multiplicador: int = 1,
-    transmitancia_u: Optional[float] = None,
-    masa_kg_m2: Optional[float] = None,
+    transmitancia_u: float | None = None,
+    masa_kg_m2: float | None = None,
     modo_obtencion: str = "Por defecto",
     patron_sombra: str = "Sin patrón",
     ano_construccion: int = 1982,
     subtipo_cubierta: str = "Cubierta plana",
     tipo_espacio_no_habitable: str = "Espacio no habitable",
     subgrupo: str = "Edificio Objeto",
-) -> List[Any]:
+) -> list[Any]:
     """
     Construye una entrada exacta de `OBJ 4[0]` (Cerramiento Opaco) compatible con CE3X v3.2.
 
@@ -448,9 +449,9 @@ def construir_hueco_ce3x(
     porc_marco: float = 20.0,
     tipo_vidrio: str = "Doble",
     tipo_marco: str = "Metálico con RPT",
-    u_vidrio: Optional[float] = None,
-    g_vidrio: Optional[float] = None,
-    u_marco: Optional[float] = None,
+    u_vidrio: float | None = None,
+    g_vidrio: float | None = None,
+    u_marco: float | None = None,
     doble_ventana: bool = False,
     permeabilidad: float = 50.0,
     absortividad: float = 0.65,
@@ -520,7 +521,7 @@ def construir_hueco_ce3x(
 
     sombra = (patron_sombra or "Sin patrón").strip() or "Sin patrón"
 
-    state: Dict[str, Any] = {
+    state: dict[str, Any] = {
         "elementosProteccionSolar": elem_prot,
         "correctorFSCTE": 1.0,
         "permeabilidadValor": perm_str,
@@ -557,9 +558,9 @@ def construir_puente_termico_ce3x(
     cerramiento_asociado: str,
     longitud_m: float,
     psi_w_mk: float,
-    nombre: Optional[str] = None,
+    nombre: str | None = None,
     subgrupo: str = "Edificio Objeto",
-) -> List[Any]:
+) -> list[Any]:
     """Construye una entrada exacta de `OBJ 4[2]` (Puente Térmico, 9 elementos)."""
     nom = nombre or f"PT {tipo_pt}-{cerramiento_asociado}"
     return [
@@ -576,11 +577,11 @@ def construir_puente_termico_ce3x(
 
 
 def generar_puentes_termicos_automaticos_ce3x(
-    opacos_ce3x: List[List[Any]],
-    huecos_ce3x: List[CE3XInstance],
+    opacos_ce3x: list[list[Any]],
+    huecos_ce3x: list[CE3XInstance],
     ano_construccion: int = 1982,
     subgrupo: str = "Edificio Objeto",
-) -> List[List[Any]]:
+) -> list[list[Any]]:
     """
     Genera puentes térmicos coherentes geométricamente según DA DB-HE / 3
     para los cerramientos opacos y huecos reales introducidos.
@@ -594,7 +595,7 @@ def generar_puentes_termicos_automaticos_ce3x(
     else:
         psi_forj, psi_pilar, psi_hueco, psi_cub, psi_sol = 0.12, 0.08, 0.05, 0.15, 0.10
 
-    pts: List[List[Any]] = []
+    pts: list[list[Any]] = []
     for op in opacos_ce3x:
         nom_op = str(op[0])
         tipo_op = str(op[1])
@@ -636,13 +637,13 @@ def generar_puentes_termicos_automaticos_ce3x(
 
 
 def construir_obj4_envolvente_ce3x(
-    opacos: Sequence[Dict[str, Any]],
-    huecos: Optional[Sequence[Dict[str, Any]]] = None,
-    puentes_termicos: Optional[Sequence[Dict[str, Any]]] = None,
+    opacos: Sequence[dict[str, Any]],
+    huecos: Sequence[dict[str, Any]] | None = None,
+    puentes_termicos: Sequence[dict[str, Any]] | None = None,
     generar_pt_automaticos: bool = True,
     ano_construccion: int = 1982,
-    patrones_disponibles: Optional[Sequence[str]] = None,
-) -> Tuple[List[Any], Dict[str, Any]]:
+    patrones_disponibles: Sequence[str] | None = None,
+) -> tuple[list[Any], dict[str, Any]]:
     """
     Construye el Objeto 4 completo `[opacos_ce3x, huecos_ce3x, pts_ce3x, []]` listo para
     serializarse con `dumps_ce3x_p0`, validando coherencia de cerramientos asociados y patrones de sombra.
@@ -653,9 +654,9 @@ def construir_obj4_envolvente_ce3x(
     patrones_validos = set(patrones_disponibles or ["Sin patrón"])
     patrones_validos.add("Sin patrón")
 
-    opacos_ce3x: List[List[Any]] = []
-    mapa_opacos_ori: Dict[str, str] = {}
-    avisos: List[str] = []
+    opacos_ce3x: list[list[Any]] = []
+    mapa_opacos_ori: dict[str, str] = {}
+    avisos: list[str] = []
 
     for idx, op in enumerate(opacos):
         sombra_req = str(op.get("patron_sombra") or "Sin patrón").strip()
@@ -683,7 +684,7 @@ def construir_obj4_envolvente_ce3x(
         mapa_opacos_ori[str(item[0])] = str(item[5]) or "Sur"
 
     primer_opaco = str(opacos_ce3x[0][0])
-    huecos_ce3x: List[CE3XInstance] = []
+    huecos_ce3x: list[CE3XInstance] = []
     for idx, h in enumerate(huecos or []):
         cerr_asoc = str(h.get("cerramiento_asociado") or primer_opaco).strip()
         if cerr_asoc not in mapa_opacos_ori:
@@ -718,7 +719,7 @@ def construir_obj4_envolvente_ce3x(
             )
         )
 
-    pts_ce3x: List[List[Any]] = []
+    pts_ce3x: list[list[Any]] = []
     if puentes_termicos:
         for pt in puentes_termicos:
             cerr_pt = str(pt.get("cerramiento_asociado") or primer_opaco).strip()

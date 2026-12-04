@@ -6,14 +6,14 @@ fantasma de ejemplos (CENER, Pamplona, etc.) e inyectando con precisión milimé
 datos administrativos y térmicos del inmueble y técnico sin corromper la matriz de simulación.
 """
 
-import os
 import io
-import json
+import os
 import pickle
 import pickletools
 import shutil
-from typing import Any, List, Dict, Optional, Sequence, Tuple
-from ce3x_mcp.services.technician_profile import obtener_perfil_tecnico
+from collections.abc import Sequence
+from typing import Any
+
 from ce3x_mcp.services.envelope_codec import (
     construir_obj4_envolvente_ce3x,
     dumps_ce3x_p0,
@@ -21,6 +21,7 @@ from ce3x_mcp.services.envelope_codec import (
 from ce3x_mcp.services.installations_codec import (
     construir_obj5_instalaciones_ce3x,
 )
+from ce3x_mcp.services.technician_profile import obtener_perfil_tecnico
 
 PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CANONICAL_TEMPLATE_PATH = os.path.join(PACKAGE_DIR, "templates", "plantilla_coruna.cex")
@@ -113,12 +114,31 @@ PROVINCIAS_CE3X = {
     "ZARAGOZA": "Zaragoza"
 }
 
-# Localidades predefinidas oficiales en los desplegables de CE3X por provincia
+# Localidades predefinidas oficiales en los desplegables de CE3X por provincia (verificadas contra Calculos/listados.pyd)
 # Cualquier municipio no incluido en la lista de su provincia figura en CE3X como "Otro"
 LOCALIDADES_CE3X_POR_PROVINCIA = {
     "A Coruña": ["Arteixo", "Carballo", "A Coruña", "Ferrol", "Narón", "Oleiros", "Ribeira", "Santiago de Compostela", "Otro"],
+    "Lugo": ["Lugo", "Monforte de Lemos", "Viveiro", "Otro"],
+    "Ourense": ["A Rúa", "O Barco de Valdeorras", "Ourense", "Verín", "Otro"],
+    "Pontevedra": ["A Estrada", "Cangas", "Lalín", "Marín", "Pontevedra", "Redondela", "Vigo", "Vilagarcía de Arousa", "Otro"],
     "Álava": ["Amurrio", "Llodio", "Salvatierra", "Vitoria-Gasteiz", "Otro"],
     "Albacete": ["Albacete", "Almansa", "Hellin", "Villarrobledo", "Otro"],
+    "Asturias": ["Avilés", "Gijón", "Langreo", "Mieres", "Oviedo", "Siero", "Otro"],
+    "Cantabria": ["Camargo", "Castro-Urdiales", "Santander", "Torrelavega", "Otro"],
+    "León": ["Astorga", "León", "Ponferrada", "San Andrés del Rabanedo", "Otro"],
+    "Madrid": ["Alcalá de Henares", "Alcobendas", "Alcorcón", "Aranjuez", "Collado Villalba", "Coslada", "Fuenlabrada", "Getafe", "Las Rozas de Madrid", "Leganés", "Madrid", "Majadahonda", "Móstoles", "Parla", "Pozuelo de Alarcón", "Rivas-Vaciamadrid", "San Sebastián de los Reyes", "Torrejón de Ardoz", "Valdemoro", "Otro"],
+    "Barcelona": ["Badalona", "Barberá del Vallés", "Barcelona", "Castelldefels", "Cornellà de Llobregat", "Gavá", "Granollers", "Hospitalet de Llobregat", "Manresa", "Mataró", "Mollet del Vallés", "Moncada i Reixach", "Rubí", "Sabadell", "Sant Cugat del Vallès", "Santa Coloma de Gramenet", "Terrassa", "Vic", "Vilanova i la Geltrú", "Otro"],
+    "Valencia": ["Alaquàs", "Aldaia", "Algemesí", "Alzira", "Burjassot", "Cullera", "Gandia", "Mislata", "Ontinyent", "Paterna", "Sagunto", "Sueca", "Torrent", "Valencia", "Xátiva", "Otro"],
+    "Sevilla": ["Alcalá de Guadaira", "Carmona", "Dos Hermanas", "Écija", "Mairena del Aljarafe", "Morón de la Frontera", "Sevilla", "Utrera", "Otro"],
+    "Málaga": ["Antequera", "Benalmádena", "Estepona", "Fuengirola", "Málaga", "Marbella", "Mijas", "Rincón de la Victoria", "Ronda", "Torremolinos", "Vélez-Málaga", "Otro"],
+    "Zaragoza": ["Calatayud", "Utebo", "Zaragoza", "Otro"],
+    "Vizcaya": ["Barakaldo", "Basauri", "Bilbao", "Durango", "Erandio", "Galdakao", "Getxo", "Portugalete", "Santurtzi", "Sestao", "Otro"],
+    "Guipúzcoa": ["Donostia-San Sebastián", "Éibar", "Errenteria", "Irún", "Zarautz", "Otro"],
+    "Navarra": ["Alsasua", "Barañáin", "Pamplona", "Tudela", "Otro"],
+    "La Rioja": ["Alfaro", "Arnedo", "Calahorra", "Haro", "Logroño", "Otro"],
+    "Illes Balears": ["Eivissa", "Inca", "Mahón", "Manacor", "Palma de Mallorca", "Otro"],
+    "Las Palmas": ["Arrecife", "Arucas", "Galdar", "Las Palmas de Gran Canaria", "Telde", "Otro"],
+    "Santa Cruz de Tenerife": ["Icod de los Vinos", "Puerto de la Cruz", "San Cristóbal de La Laguna", "Santa Cruz de Tenerife", "Otro"],
 }
 
 def normalizar_provincia_ce3x(nombre: str) -> str:
@@ -144,7 +164,7 @@ def normalizar_localidad_ce3x(municipio: str, provincia: str) -> str:
         return "Otro"
     return mun_limpio
 
-def leer_fichero_cex(ruta_archivo: str) -> List[Any]:
+def leer_fichero_cex(ruta_archivo: str) -> list[Any]:
     """
     Lee un archivo nativo .cex de CE3X normalizando los saltos CRLF y resolviendo
     las dependencias de clases compiladas en Python 2.
@@ -178,28 +198,28 @@ def guardar_fichero_cex_completo(
     altura_libre: float = 2.6,
     zona_climatica: str = "C1",
     referencia_catastral: str = "",
-    nombre_tecnico: Optional[str] = None,
-    nif_tecnico: Optional[str] = None,
-    titulacion: Optional[str] = None,
-    colegio_profesional: Optional[str] = None,
-    numero_colegiado: Optional[str] = None,
-    domicilio_tecnico: Optional[str] = None,
-    municipio_tecnico: Optional[str] = None,
-    provincia_tecnico: Optional[str] = None,
-    codigo_postal_tecnico: Optional[str] = None,
-    telefono_tecnico: Optional[str] = None,
-    email_tecnico: Optional[str] = None,
-    razon_social: Optional[str] = None,
-    nombre_cliente: Optional[str] = None,
-    nif_cliente: Optional[str] = None,
+    nombre_tecnico: str | None = None,
+    nif_tecnico: str | None = None,
+    titulacion: str | None = None,
+    colegio_profesional: str | None = None,
+    numero_colegiado: str | None = None,
+    domicilio_tecnico: str | None = None,
+    municipio_tecnico: str | None = None,
+    provincia_tecnico: str | None = None,
+    codigo_postal_tecnico: str | None = None,
+    telefono_tecnico: str | None = None,
+    email_tecnico: str | None = None,
+    razon_social: str | None = None,
+    nombre_cliente: str | None = None,
+    nif_cliente: str | None = None,
     tipo_edificio: str = "Vivienda dentro de un bloque",
-    tipologia: Optional[str] = None,
-    patrones_sombra: Optional[List[Dict[str, Any]]] = None,
-    opacos: Optional[Sequence[Dict[str, Any]]] = None,
-    huecos: Optional[Sequence[Dict[str, Any]]] = None,
-    puentes_termicos: Optional[Sequence[Dict[str, Any]]] = None,
+    tipologia: str | None = None,
+    patrones_sombra: list[dict[str, Any]] | None = None,
+    opacos: Sequence[dict[str, Any]] | None = None,
+    huecos: Sequence[dict[str, Any]] | None = None,
+    puentes_termicos: Sequence[dict[str, Any]] | None = None,
     generar_pt_automaticos: bool = True,
-    instalaciones: Optional[Sequence[Dict[str, Any]]] = None,
+    instalaciones: Sequence[dict[str, Any]] | None = None,
     **kwargs
 ) -> str:
     """
@@ -410,7 +430,7 @@ def _encode_ce3x_p0_str(s: str) -> bytes:
     return b"V" + cleaned.encode("latin1", errors="replace")
 
 
-def serialize_obj10_ce3x(patrones: List[List[Any]]) -> bytes:
+def serialize_obj10_ce3x(patrones: list[list[Any]]) -> bytes:
     """
     Serializa el Objeto 10 (lista de patrones de sombra) de forma idéntica byte a byte
     al formato Python 2.7 / pickle protocolo 0 que espera CE3X v3.2.
@@ -418,7 +438,7 @@ def serialize_obj10_ce3x(patrones: List[List[Any]]) -> bytes:
     """
     if not patrones:
         return b"(lp0\r\n."
-    lines: List[bytes] = [b"(lp0"]
+    lines: list[bytes] = [b"(lp0"]
     memo = 1
     for p_idx, pat in enumerate(patrones):
         nombre, poligonos, matriz48, es_canarias = pat[0], pat[1], pat[2], bool(pat[3])
@@ -454,14 +474,14 @@ def serialize_obj10_ce3x(patrones: List[List[Any]]) -> bytes:
     return b"\r\n".join(lines)
 
 
-def serialize_obj11_ce3x(nombres: List[str]) -> bytes:
+def serialize_obj11_ce3x(nombres: list[str]) -> bytes:
     """
     Serializa el Objeto 11 (desplegable de nombres de patrones de sombra)
     exactamente como Python 2.7 / pickle protocolo 0 de CE3X v3.2.
     """
     if not nombres:
         return b"(lp0\r\n."
-    lines: List[bytes] = [b"(lp0"]
+    lines: list[bytes] = [b"(lp0"]
     memo = 1
     for idx, nom in enumerate(nombres):
         pref = b"" if idx == 0 else b"a"
@@ -472,7 +492,7 @@ def serialize_obj11_ce3x(nombres: List[str]) -> bytes:
     return b"\r\n".join(lines)
 
 
-def _localizar_spans_sombras_en_cex(raw: bytes) -> Tuple[int, int, int, int]:
+def _localizar_spans_sombras_en_cex(raw: bytes) -> tuple[int, int, int, int]:
     """
     Localiza los rangos de bytes exactos (start10, end10, start11, end11) de los Objetos 10 y 11
     en cualquier archivo .cex válido de CE3X v3.2 sin alterar ningún otro objeto.
@@ -501,7 +521,7 @@ def _localizar_spans_sombras_en_cex(raw: bytes) -> Tuple[int, int, int, int]:
     return start10, end10, start11, end11
 
 
-def leer_patrones_sombra_de_cex(ruta_cex: str) -> Dict[str, Any]:
+def leer_patrones_sombra_de_cex(ruta_cex: str) -> dict[str, Any]:
     """Lee únicamente los Objetos 10 y 11 (patrones de sombra) de un archivo .cex sin cargar el resto."""
     with open(ruta_cex, "rb") as f:
         raw = f.read()
@@ -517,10 +537,10 @@ def leer_patrones_sombra_de_cex(ruta_cex: str) -> Dict[str, Any]:
 
 def inyectar_patrones_sombra_en_cex(
     ruta_cex_entrada: str,
-    patrones_nuevos: List[Dict[str, Any]],
-    ruta_cex_salida: Optional[str] = None,
+    patrones_nuevos: list[dict[str, Any]],
+    ruta_cex_salida: str | None = None,
     crear_backup: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Inyecta uno o varios patrones de sombras reales en los Objetos 10 y 11 de cualquier archivo
     .cex de CE3X v3.2, preservando intactos byte a byte los Objetos 1 a 9 y 12 a 15.
@@ -540,13 +560,13 @@ def inyectar_patrones_sombra_en_cex(
         raw = f.read()
 
     start10, end10, start11, end11 = _localizar_spans_sombras_en_cex(raw)
-    obj10_actual: List[List[Any]] = pickle.loads(raw[start10:end10].replace(b"\r\n", b"\n"), encoding="latin1")  # nosec B301
-    obj11_actual: List[str] = pickle.loads(raw[start11:end11].replace(b"\r\n", b"\n"), encoding="latin1")  # nosec B301
+    obj10_actual: list[list[Any]] = pickle.loads(raw[start10:end10].replace(b"\r\n", b"\n"), encoding="latin1")  # nosec B301
+    obj11_actual: list[str] = pickle.loads(raw[start11:end11].replace(b"\r\n", b"\n"), encoding="latin1")  # nosec B301
 
     if not obj11_actual or obj11_actual[0] != "Sin patrón":
         obj11_actual = ["Sin patrón"] + [n for n in obj11_actual if n != "Sin patrón"]
 
-    nombres_inyectados: List[str] = []
+    nombres_inyectados: list[str] = []
     for p in patrones_nuevos:
         nom = str(p["nombre"]).strip()
         if not nom or nom == "Sin patrón":
@@ -629,7 +649,7 @@ class _CE3XSafeUnpickler(pickle.Unpickler):
             return _CE3XProxy
 
 
-def localizar_objetos_top_level_cex(raw: bytes) -> Tuple[List[bytes], bool]:
+def localizar_objetos_top_level_cex(raw: bytes) -> tuple[list[bytes], bool]:
     """
     Divide cualquier archivo .cex válido en sus 15 objetos pickle protocolo 0 independientes
     utilizando el parser gramatical oficial `pickletools.genops`.
@@ -638,7 +658,7 @@ def localizar_objetos_top_level_cex(raw: bytes) -> Tuple[List[bytes], bool]:
     usa_crlf = b"\r\n" in raw[:4096]
     lf = raw.replace(b"\r\n", b"\n")
     buf = io.BytesIO(lf)
-    chunks: List[bytes] = []
+    chunks: list[bytes] = []
     while buf.tell() < len(lf):
         start = buf.tell()
         found_stop = False
@@ -654,7 +674,7 @@ def localizar_objetos_top_level_cex(raw: bytes) -> Tuple[List[bytes], bool]:
     return chunks, usa_crlf
 
 
-def leer_envolvente_de_cex(ruta_cex: str) -> Dict[str, Any]:
+def leer_envolvente_de_cex(ruta_cex: str) -> dict[str, Any]:
     """
     Lee únicamente el Objeto 4 (Envolvente Térmica) de cualquier archivo .cex de CE3X v3.2
     y devuelve un resumen estructurado de cerramientos opacos, huecos y puentes térmicos.
@@ -731,15 +751,16 @@ def leer_envolvente_de_cex(ruta_cex: str) -> Dict[str, Any]:
 
 def inyectar_envolvente_en_cex(
     ruta_cex_entrada: str,
-    opacos: Sequence[Dict[str, Any]],
-    huecos: Optional[Sequence[Dict[str, Any]]] = None,
-    puentes_termicos: Optional[Sequence[Dict[str, Any]]] = None,
+    opacos: Sequence[dict[str, Any]],
+    huecos: Sequence[dict[str, Any]] | None = None,
+    puentes_termicos: Sequence[dict[str, Any]] | None = None,
     generar_pt_automaticos: bool = True,
     ano_construccion: int = 1982,
-    ruta_cex_salida: Optional[str] = None,
+    ruta_cex_salida: str | None = None,
     limpiar_medidas_mejora_plantilla: bool = True,
+    limpiar_patrones_sombra_plantilla: bool = True,
     crear_backup: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Inyecta una envolvente térmica real completa (cerramientos opacos, huecos y puentes térmicos)
     en el Objeto 4 de cualquier archivo .cex nativo de CE3X v3.2.
@@ -757,7 +778,7 @@ def inyectar_envolvente_en_cex(
     chunks, usa_crlf = localizar_objetos_top_level_cex(raw)
 
     # Leer patrones de sombra disponibles en OBJ 11 para garantizar integridad de wx.Choice
-    obj11_disponibles: List[str] = ["Sin patrón"]
+    obj11_disponibles: list[str] = ["Sin patrón"]
     try:
         obj11_loaded = pickle.loads(chunks[10], encoding="latin1")  # nosec B301
         if isinstance(obj11_loaded, list) and obj11_loaded:
@@ -787,6 +808,27 @@ def inyectar_envolvente_en_cex(
         except Exception:
             pass
         medidas_limpiadas = True
+
+    patrones_plantilla_purgados: list[str] = []
+    if limpiar_patrones_sombra_plantilla and medidas_limpiadas and len(chunks) >= 11:
+        refs_usadas = {str(o[7]) for o in obj4_nuevo[0] if len(o) > 7}
+        refs_usadas.update(str(h.state.get("patronSombras", "Sin patrón")) for h in obj4_nuevo[1])
+        patrones_fantasma = {"Sombra Oeste", "Sombra Sur"}
+        try:
+            obj10_cur = pickle.loads(chunks[9], encoding="latin1")  # nosec B301
+            obj11_cur = pickle.loads(chunks[10], encoding="latin1")  # nosec B301
+            if isinstance(obj10_cur, list) and isinstance(obj11_cur, list):
+                a_purgar = {p for p in patrones_fantasma if p not in refs_usadas and p in obj11_cur}
+                if a_purgar:
+                    obj10_limpio = [pat for pat in obj10_cur if not (pat and str(pat[0]) in a_purgar)]
+                    obj11_limpio = [nom for nom in obj11_cur if str(nom) not in a_purgar]
+                    if not obj11_limpio or obj11_limpio[0] != "Sin patrón":
+                        obj11_limpio = ["Sin patrón"] + [n for n in obj11_limpio if n != "Sin patrón"]
+                    chunks[9] = serialize_obj10_ce3x(obj10_limpio).replace(b"\r\n", b"\n")
+                    chunks[10] = serialize_obj11_ce3x(obj11_limpio).replace(b"\r\n", b"\n")
+                    patrones_plantilla_purgados = sorted(a_purgar)
+        except Exception:
+            pass
 
     nuevo_lf = b"".join(chunks)
     nuevo_raw = nuevo_lf.replace(b"\n", b"\r\n") if usa_crlf else nuevo_lf
@@ -825,6 +867,7 @@ def inyectar_envolvente_en_cex(
         "tamano_bytes": len(raw_check),
         "objetos_pickle_verificados": num_cargados,
         "medidas_mejora_plantilla_limpiadas": medidas_limpiadas,
+        "patrones_sombra_plantilla_purgados": patrones_plantilla_purgados,
         "resumen_envolvente": resumen_env,
         "verificacion_lectura": {
             "num_cerramientos_opacos": lectura["num_cerramientos_opacos"],
@@ -837,7 +880,7 @@ def inyectar_envolvente_en_cex(
     }
 
 
-def leer_instalaciones_de_cex(ruta_cex: str) -> Dict[str, Any]:
+def leer_instalaciones_de_cex(ruta_cex: str) -> dict[str, Any]:
     """
     Lee únicamente el Objeto 5 (Instalaciones Térmicas) de cualquier archivo .cex de CE3X v3.2
     y detecta si persisten calderas heredadas de la plantilla base (92 % + 8 %).
@@ -850,7 +893,7 @@ def leer_instalaciones_de_cex(ruta_cex: str) -> Dict[str, Any]:
     chunks, _ = localizar_objetos_top_level_cex(raw)
     obj5 = _CE3XSafeUnpickler(io.BytesIO(chunks[4]), encoding="latin1").load()
 
-    def _parse_equipo(eq: List[Any], categoria: str) -> Dict[str, Any]:
+    def _parse_equipo(eq: list[Any], categoria: str) -> dict[str, Any]:
         cobs = eq[5] if len(eq) > 5 and isinstance(eq[5], list) else [["", ""], ["", ""], ["", ""]]
         rends = eq[2] if len(eq) > 2 and isinstance(eq[2], list) else ["", "", ""]
         return {
@@ -864,7 +907,7 @@ def leer_instalaciones_de_cex(ruta_cex: str) -> Dict[str, Any]:
             "modo_rendimiento": eq[6] if len(eq) > 6 else "",
         }
 
-    equipos: List[Dict[str, Any]] = []
+    equipos: list[dict[str, Any]] = []
     for idx_blk, cat in [(0, "ACS"), (1, "Calefaccion"), (2, "Refrigeracion"), (3, "Climatizacion"), (4, "MixtoCalACS"), (5, "MixtoCalRefACS")]:
         if idx_blk < len(obj5) and isinstance(obj5[idx_blk], list):
             for eq in obj5[idx_blk]:
@@ -883,12 +926,12 @@ def leer_instalaciones_de_cex(ruta_cex: str) -> Dict[str, Any]:
 
 def inyectar_instalaciones_en_cex(
     ruta_cex_entrada: str,
-    instalaciones: Sequence[Dict[str, Any]],
-    superficie_util_m2: Optional[float] = None,
-    ruta_cex_salida: Optional[str] = None,
+    instalaciones: Sequence[dict[str, Any]],
+    superficie_util_m2: float | None = None,
+    ruta_cex_salida: str | None = None,
     limpiar_medidas_mejora_plantilla: bool = True,
     crear_backup: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Inyecta las instalaciones térmicas reales (Objeto 5) en cualquier archivo .cex de CE3X v3.2,
     eliminando las calderas heredadas de plantilla (92 % + 8 %) y preservando intactos los demás objetos.

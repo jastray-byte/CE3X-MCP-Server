@@ -1,8 +1,10 @@
 import re
-from typing import Dict, Any, List
+from typing import Any
+
 from ce3x_mcp.core.models import InstalacionTermica
 
-def analizar_datos_equipo_climatizacion(texto_o_ficha: str) -> Dict[str, Any]:
+
+def analizar_datos_equipo_climatizacion(texto_o_ficha: str) -> dict[str, Any]:
     """
     Analiza el texto de una ficha técnica o descripción de equipo térmico
     (bomba de calor, aerotermia, caldera, termo) y extrae sus propiedades para CE3X.

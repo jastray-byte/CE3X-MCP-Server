@@ -1,5 +1,7 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field, model_validator
-from typing import List, Optional, Literal
+
 
 class DatosAdministrativos(BaseModel):
     nombre_edificio: str = Field(..., description="Nombre identificativo del edificio o vivienda")
@@ -7,22 +9,22 @@ class DatosAdministrativos(BaseModel):
     municipio: str = Field(..., description="Municipio")
     provincia: str = Field(..., description="Provincia")
     codigo_postal: str = Field(..., description="Código Postal")
-    comunidad_autonoma: Optional[str] = Field("Galicia", description="Comunidad Autónoma")
-    referencia_catastral: Optional[str] = Field(None, description="Referencia catastral (20 caracteres)")
+    comunidad_autonoma: str | None = Field("Galicia", description="Comunidad Autónoma")
+    referencia_catastral: str | None = Field(None, description="Referencia catastral (20 caracteres)")
     tipo_alcance: Literal["EdificioCompleto", "ViviendaIndividual", "ParteEdificio"] = "ViviendaIndividual"
     titulacion_tecnico: str = "Arquitecto Técnico"
-    titulacion: Optional[str] = None
-    colegio_profesional: Optional[str] = None
-    numero_colegiado: Optional[str] = None
+    titulacion: str | None = None
+    colegio_profesional: str | None = None
+    numero_colegiado: str | None = None
     nombre_tecnico: str = "Técnico Certificador Colegiado"
-    nif_tecnico: Optional[str] = "00000000T"
-    razon_social: Optional[str] = None
-    domicilio_tecnico: Optional[str] = "Despacho Profesional"
-    email_tecnico: Optional[str] = "tecnico@certificador.es"
-    telefono_tecnico: Optional[str] = "900000000"
-    municipio_tecnico: Optional[str] = "A Coruña"
-    provincia_tecnico: Optional[str] = "A Coruña"
-    codigo_postal_tecnico: Optional[str] = "15001" 
+    nif_tecnico: str | None = "00000000T"
+    razon_social: str | None = None
+    domicilio_tecnico: str | None = "Despacho Profesional"
+    email_tecnico: str | None = "tecnico@certificador.es"
+    telefono_tecnico: str | None = "900000000"
+    municipio_tecnico: str | None = "A Coruña"
+    provincia_tecnico: str | None = "A Coruña"
+    codigo_postal_tecnico: str | None = "15001" 
 
     @model_validator(mode="after")
     def sync_titulacion(self):
@@ -48,8 +50,8 @@ class CerramientoOpaco(BaseModel):
     superficie: float = Field(..., description="Superficie en m²")
     transmitancia_u: float = Field(..., description="Transmitancia térmica U en W/m²K")
     modo_obtencion: Literal["Defecto", "Estimado", "Conocido"] = "Defecto"
-    longitud: Optional[float] = None
-    altura: Optional[float] = None
+    longitud: float | None = None
+    altura: float | None = None
 
 class HuecoVentana(BaseModel):
     nombre: str
@@ -85,10 +87,10 @@ class MedidaMejora(BaseModel):
 class ProyectoCertificacion(BaseModel):
     administrativos: DatosAdministrativos
     generales: DatosGenerales
-    opacos: List[CerramientoOpaco] = []
-    huecos: List[HuecoVentana] = []
-    instalaciones: List[InstalacionTermica] = []
-    medidas_mejora: List[MedidaMejora] = []
+    opacos: list[CerramientoOpaco] = []
+    huecos: list[HuecoVentana] = []
+    instalaciones: list[InstalacionTermica] = []
+    medidas_mejora: list[MedidaMejora] = []
 
 class ResultadoCalificacion(BaseModel):
     demanda_calefaccion: float

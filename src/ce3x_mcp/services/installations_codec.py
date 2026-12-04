@@ -23,7 +23,9 @@ Reglas de rigor CE3X v3.2:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
+
 from ce3x_mcp.services.envelope_codec import AsciiStr
 
 
@@ -71,7 +73,7 @@ def normalizar_generador_ce3x(tecnologia: str, servicio: str = "calefaccion") ->
     return "Caldera Estándar"
 
 
-def normalizar_rendimiento_pct(valor: Optional[float], generador: str, servicio: str = "calefaccion") -> float:
+def normalizar_rendimiento_pct(valor: float | None, generador: str, servicio: str = "calefaccion") -> float:
     """
     Convierte un rendimiento expresado en tanto por uno / SCOP / COP (`<= 10.0`)
     o ya en porcentaje (`> 10.0`) al formato en porcentaje (%) de CE3X v3.2.
@@ -103,7 +105,7 @@ def _construir_bloque_acumulador(
     volumen_litros: float = 80.0,
     temp_alta_c: float = 60.0,
     temp_baja_c: float = 50.0,
-) -> List[Any]:
+) -> list[Any]:
     if not tiene_acumulador:
         return [False]
     vol = max(10.0, float(volumen_litros))
@@ -125,12 +127,12 @@ def construir_equipo_acs_ce3x(
     superficie_m2: float,
     cobertura_pct: float = 100.0,
     tecnologia: str = "Efecto Joule",
-    vector_energetico: Optional[str] = None,
-    rendimiento_estacional: Optional[float] = None,
-    tiene_acumulador: Optional[bool] = None,
+    vector_energetico: str | None = None,
+    rendimiento_estacional: float | None = None,
+    tiene_acumulador: bool | None = None,
     volumen_acumulador_l: float = 80.0,
     subgrupo: str = "Edificio Objeto",
-) -> List[Any]:
+) -> list[Any]:
     """Construye una entrada exacta de `OBJ 5[0]` (Sólo ACS, 11 elementos)."""
     gen = normalizar_generador_ce3x(tecnologia, "ACS")
     comb = normalizar_combustible_ce3x(vector_energetico or ("Electricidad" if gen in ("Efecto Joule", "Bomba de Calor") else "Gas Natural"))
@@ -159,10 +161,10 @@ def construir_equipo_calefaccion_ce3x(
     superficie_m2: float,
     cobertura_pct: float = 100.0,
     tecnologia: str = "Caldera Condensación",
-    vector_energetico: Optional[str] = None,
-    rendimiento_estacional: Optional[float] = None,
+    vector_energetico: str | None = None,
+    rendimiento_estacional: float | None = None,
     subgrupo: str = "Edificio Objeto",
-) -> List[Any]:
+) -> list[Any]:
     """Construye una entrada exacta de `OBJ 5[1]` (Sólo Calefacción, 10 elementos)."""
     gen = normalizar_generador_ce3x(tecnologia, "calefaccion")
     comb = normalizar_combustible_ce3x(vector_energetico or ("Electricidad" if gen in ("Efecto Joule", "Bomba de Calor", "Bomba de Calor - Caudal Ref. Variable") else "Gas Natural"))
@@ -187,9 +189,9 @@ def construir_equipo_refrigeracion_ce3x(
     nombre: str,
     superficie_m2: float,
     cobertura_pct: float = 100.0,
-    rendimiento_estacional: Optional[float] = None,
+    rendimiento_estacional: float | None = None,
     subgrupo: str = "Edificio Objeto",
-) -> List[Any]:
+) -> list[Any]:
     """Construye una entrada exacta de `OBJ 5[2]` (Sólo Refrigeración, 10 elementos)."""
     rend_pct = normalizar_rendimiento_pct(rendimiento_estacional, "Maquina frigorífica", "refrigeracion")
     sup_cub = round(float(superficie_m2) * float(cobertura_pct) / 100.0, 2)
@@ -214,15 +216,15 @@ def construir_equipo_mixto2_ce3x(
     cobertura_cal_pct: float = 100.0,
     cobertura_acs_pct: float = 100.0,
     tecnologia: str = "Caldera Condensación",
-    vector_energetico: Optional[str] = None,
-    rendimiento_estacional: Optional[float] = None,
+    vector_energetico: str | None = None,
+    rendimiento_estacional: float | None = None,
     potencia_nominal_kw: float = 24.0,
     estado_aislamiento: str = "Bien aislada y mantenida",
     tiene_acumulador: bool = False,
     volumen_acumulador_l: float = 100.0,
     modo_conocido: bool = True,
     subgrupo: str = "Edificio Objeto",
-) -> List[Any]:
+) -> list[Any]:
     """
     Construye una entrada exacta de `OBJ 5[4]` (Mixto Calefacción + ACS, 10 elementos)
     para calderas (Estándar, Baja Temperatura, Condensación) o Efecto Joule.
@@ -238,7 +240,7 @@ def construir_equipo_mixto2_ce3x(
 
     if modo_conocido:
         modo_str = "Conocido (Ensayado/justificado)"
-        detalle: List[Any] = [_fmt_num(rend_pct, 1)]
+        detalle: list[Any] = [_fmt_num(rend_pct, 1)]
     else:
         modo_str = "Estimado según Instalación"
         detalle = [
@@ -265,10 +267,10 @@ def construir_equipo_mixto2_ce3x(
 
 
 def construir_obj5_instalaciones_ce3x(
-    instalaciones: Sequence[Dict[str, Any]],
+    instalaciones: Sequence[dict[str, Any]],
     superficie_util_m2: float,
     subgrupo: str = "Edificio Objeto",
-) -> Tuple[List[List[Any]], Dict[str, Any]]:
+) -> tuple[list[list[Any]], dict[str, Any]]:
     """
     Construye el Objeto 5 completo (lista de 14 sublistas) de CE3X v3.2 a partir de
     una lista limpia de equipos reales del inmueble.
@@ -294,11 +296,11 @@ def construir_obj5_instalaciones_ce3x(
     if superficie_util_m2 <= 0:
         raise ValueError("La superficie útil habitable debe ser mayor que cero.")
 
-    obj5: List[List[Any]] = [[] for _ in range(14)]
+    obj5: list[list[Any]] = [[] for _ in range(14)]
     tot_acs = 0.0
     tot_cal = 0.0
     tot_ref = 0.0
-    avisos: List[str] = []
+    avisos: list[str] = []
 
     for idx, inst in enumerate(instalaciones):
         nom = str(inst.get("nombre") or f"Equipo Térmico {idx+1}").strip()

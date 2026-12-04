@@ -4,13 +4,14 @@ Extrae datos reales y fidedignos de localización, año de construcción, superf
 y unidades de uso sin inventar datos ni depender de supuestos heurísticos.
 """
 
-import requests
 import xml.etree.ElementTree as ET
-from typing import Dict, Any, Optional, List
+from typing import Any
+
+import requests
 
 CATASTRO_BASE_URL = "http://ovc.catastro.meh.es/ovcservweb/ovcswlocalizacionrc/ovccallejero.asmx"
 
-def consultar_catastro_por_rc(referencia_catastral: str) -> Dict[str, Any]:
+def consultar_catastro_por_rc(referencia_catastral: str) -> dict[str, Any]:
     """
     Consulta la Sede Electrónica del Catastro de España a través de la Referencia Catastral (20 caracteres).
     Extrae de forma robusta la dirección oficial, municipio, provincia, código postal,
@@ -24,7 +25,7 @@ def consultar_catastro_por_rc(referencia_catastral: str) -> Dict[str, Any]:
         }
         
     # Comprobar caché local SQLite antes de consultar la red
-    from ce3x_mcp.services.cache_manager import obtener_de_cache, guardar_en_cache
+    from ce3x_mcp.services.cache_manager import guardar_en_cache, obtener_de_cache
     cached = obtener_de_cache("catastro", rc)
     if cached:
         return cached
@@ -129,5 +130,5 @@ def consultar_catastro_por_rc(referencia_catastral: str) -> Dict[str, Any]:
         return {
             "valido": False,
             "referencia_catastral": rc,
-            "error": f"Fallo de conexión telemática con Catastro: {str(e)}"
+            "error": f"Fallo de conexión telemática con Catastro: {e!s}"
         }

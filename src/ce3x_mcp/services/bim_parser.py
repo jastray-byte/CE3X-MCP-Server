@@ -5,8 +5,10 @@ exportaciones de Autodesk Revit, ArchiCAD y CYPE (español e inglés).
 """
 
 import math
-from typing import Dict, Any, List, Optional
+from typing import Any
+
 from ce3x_mcp.core.models import CerramientoOpaco, HuecoVentana
+
 
 def calcular_orientacion_vector(dx: float, dy: float) -> str:
     """Calcula la orientación cardinal aproximada (N, S, E, O, etc.) según un vector normal 2D."""
@@ -30,7 +32,7 @@ def calcular_orientacion_vector(dx: float, dy: float) -> str:
     else:
         return "NE"
 
-def extraer_envolvente_desde_ifc(ifc_path: str, u_fachada_defecto: float = 0.45, u_hueco_defecto: float = 2.2) -> Dict[str, Any]:
+def extraer_envolvente_desde_ifc(ifc_path: str, u_fachada_defecto: float = 0.45, u_hueco_defecto: float = 2.2) -> dict[str, Any]:
     """
     Abre un modelo BIM IFC (IFC2X3 o IFC4) mediante IfcOpenShell y extrae:
     - Espacios útiles acondicionados (superficie útil total y detalle por estancia).
@@ -54,12 +56,12 @@ def extraer_envolvente_desde_ifc(ifc_path: str, u_fachada_defecto: float = 0.45,
     try:
         model = ifcopenshell.open(ifc_path)
     except Exception as e:
-        return {"valido": False, "error": f"No se pudo abrir el archivo IFC: {str(e)}"}
+        return {"valido": False, "error": f"No se pudo abrir el archivo IFC: {e!s}"}
 
     # 1. Espacios útiles (IfcSpace)
     spaces = model.by_type("IfcSpace")
     superficie_util_total = 0.0
-    espacios_detalle: List[Dict[str, Any]] = []
+    espacios_detalle: list[dict[str, Any]] = []
 
     for sp in spaces:
         psets = ifcopenshell.util.element.get_psets(sp)
@@ -89,7 +91,7 @@ def extraer_envolvente_desde_ifc(ifc_path: str, u_fachada_defecto: float = 0.45,
     # 2. Muros exteriores (IfcWall / IfcWallStandardCase)
     all_walls = model.by_type("IfcWall") + model.by_type("IfcWallStandardCase")
     seen_wall_ids = set()
-    opacos: List[CerramientoOpaco] = []
+    opacos: list[CerramientoOpaco] = []
     
     for idx, wall in enumerate(all_walls):
         if wall.id() in seen_wall_ids:
@@ -99,11 +101,7 @@ def extraer_envolvente_desde_ifc(ifc_path: str, u_fachada_defecto: float = 0.45,
 
         # Determinar si el cerramiento es exterior
         is_external = False
-        if psets.get("Pset_WallCommon", {}).get("IsExternal") is True:
-            is_external = True
-        elif psets.get("Construcción", {}).get("Función") == "Exterior":
-            is_external = True
-        elif "fachada" in (wall.Name or "").lower() or "exterior" in (wall.Name or "").lower():
+        if psets.get("Pset_WallCommon", {}).get("IsExternal") is True or psets.get("Construcción", {}).get("Función") == "Exterior" or "fachada" in (wall.Name or "").lower() or "exterior" in (wall.Name or "").lower():
             is_external = True
         else:
             for pset_name, props in psets.items():
@@ -146,7 +144,7 @@ def extraer_envolvente_desde_ifc(ifc_path: str, u_fachada_defecto: float = 0.45,
 
     # 3. Ventanas (IfcWindow)
     windows = model.by_type("IfcWindow")
-    huecos: List[HuecoVentana] = []
+    huecos: list[HuecoVentana] = []
 
     for idx, win in enumerate(windows):
         w_w = getattr(win, "OverallWidth", None)

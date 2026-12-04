@@ -1,16 +1,23 @@
-import pymupdf
 import re
-from typing import Dict, Any, List, Optional
+from typing import Any
 
+import pymupdf
+
+# Estancias estrictamente habitables acondicionadas computables en CE3X
 PALABRAS_ESTANCIA = [
     "salón", "salon", "estar", "comedor", "dormitorio", "habitación", "habitacion",
     "cocina", "baño", "bano", "aseo", "pasillo", "distribuidor", "vestíbulo",
-    "vestibulo", "terraza", "tendedero", "recibidor", "despacho", "vestidor",
-    "galería", "galeria", "lavadero", "trastero", "despensa", "estudio", "ropero",
-    "hall", "buhardilla", "balcón", "balcon"
+    "vestibulo", "recibidor", "despacho", "vestidor", "lavadero", "despensa",
+    "estudio", "ropero", "hall", "buhardilla"
 ]
 
-def analizar_plano_distribucion_pdf(pdf_path: str) -> Dict[str, Any]:
+# Espacios exteriores o no habitables que NO computan como superficie útil habitable en CE3X
+PALABRAS_NO_HABITABLES = [
+    "terraza", "tendedero", "balcón", "balcon", "patio", "porche", "garaje",
+    "trastero", "galería abierta", "galeria abierta"
+]
+
+def analizar_plano_distribucion_pdf(pdf_path: str) -> dict[str, Any]:
     """
     Abre y analiza un plano de distribución arquitectónico en PDF mediante PyMuPDF.
     Extrae:
@@ -21,11 +28,12 @@ def analizar_plano_distribucion_pdf(pdf_path: str) -> Dict[str, Any]:
     try:
         doc = pymupdf.open(pdf_path)
     except Exception as e:
-        return {"valido": False, "error": f"No se pudo abrir el archivo PDF: {str(e)}"}
+        return {"valido": False, "error": f"No se pudo abrir el archivo PDF: {e!s}"}
         
-    estancias_detectadas: List[Dict[str, Any]] = []
-    ventanas_detectadas: List[Dict[str, Any]] = []
-    textos_completos: List[str] = []
+    estancias_detectadas: list[dict[str, Any]] = []
+    espacios_excluidos: list[dict[str, Any]] = []
+    ventanas_detectadas: list[dict[str, Any]] = []
+    textos_completos: list[str] = []
     
     # Expresiones regulares para cazar recintos y superficies
     regex_superficie = re.compile(r'(\d+[.,]\d+)\s*(?:m2|m²|mts2)', re.IGNORECASE)
@@ -40,41 +48,45 @@ def analizar_plano_distribucion_pdf(pdf_path: str) -> Dict[str, Any]:
             textos_completos.append(text)
             lineas = [l.strip() for l in text.split('\n') if l.strip()]
             
-            # 1. Buscar estancias y superficies en el mismo bloque o líneas adyacentes
+            # 1. Buscar estancias habitables vs espacios excluidos no habitables
             for i, linea in enumerate(lineas):
                 linea_lower = linea.lower()
-                for palabra in PALABRAS_ESTANCIA:
-                    if palabra in linea_lower:
-                        # Buscar superficie en la misma línea o en la línea inmediatamente siguiente
-                        area = 0.0
-                        match_sup = regex_superficie.search(linea)
-                        if match_sup:
-                            try:
-                                area = float(match_sup.group(1).replace(',', '.'))
-                            except ValueError:
-                                pass
-                        elif i + 1 < len(lineas):
-                            match_next = regex_superficie.search(lineas[i + 1])
-                            if match_next:
-                                try:
-                                    area = float(match_next.group(1).replace(',', '.'))
-                                except ValueError:
-                                    pass
-                        if area <= 0:
-                            # Buscar en el texto global del bloque
-                            match_block = regex_superficie.search(text)
-                            if match_block:
-                                try:
-                                    area = float(match_block.group(1).replace(',', '.'))
-                                except ValueError:
-                                    pass
+                es_excluido = any(p in linea_lower for p in PALABRAS_NO_HABITABLES)
+                es_habitable = (not es_excluido) and any(p in linea_lower for p in PALABRAS_ESTANCIA)
+                if not (es_excluido or es_habitable):
+                    continue
 
-                        estancias_detectadas.append({
-                            "nombre": linea,
-                            "superficie_m2": area,
-                            "pagina": page_idx + 1
-                        })
-                        break
+                area = 0.0
+                match_sup = regex_superficie.search(linea)
+                if match_sup:
+                    try:
+                        area = float(match_sup.group(1).replace(',', '.'))
+                    except ValueError:
+                        pass
+                elif i + 1 < len(lineas):
+                    match_next = regex_superficie.search(lineas[i + 1])
+                    if match_next:
+                        try:
+                            area = float(match_next.group(1).replace(',', '.'))
+                        except ValueError:
+                            pass
+                if area <= 0:
+                    match_block = regex_superficie.search(text)
+                    if match_block:
+                        try:
+                            area = float(match_block.group(1).replace(',', '.'))
+                        except ValueError:
+                            pass
+
+                registro = {
+                    "nombre": linea,
+                    "superficie_m2": area,
+                    "pagina": page_idx + 1
+                }
+                if es_excluido:
+                    espacios_excluidos.append(registro)
+                else:
+                    estancias_detectadas.append(registro)
                         
             # 2. Buscar menciones a ventanas
             match_v = regex_ventana.finditer(text)
@@ -109,6 +121,7 @@ def analizar_plano_distribucion_pdf(pdf_path: str) -> Dict[str, Any]:
         "num_estancias_detectadas": len(estancias_unicas),
         "estancias": estancias_unicas,
         "superficie_util_total_detectada_m2": round(superficie_util_total, 2),
+        "espacios_excluidos_no_habitables": espacios_excluidos,
         "num_ventanas_detectadas": len(ventanas_detectadas),
         "ventanas": ventanas_detectadas
     }

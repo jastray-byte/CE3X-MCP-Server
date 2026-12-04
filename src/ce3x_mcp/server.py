@@ -1,10 +1,10 @@
-# -*- coding: utf-8 -*-
-from typing import Optional, Dict, Any, List, Annotated, Union
+from typing import Annotated, Any
+
 try:
-    from fastmcp import FastMCP, Context
+    from fastmcp import Context, FastMCP
 except ImportError:
     try:
-        from mcp.server.fastmcp import FastMCP, Context
+        from mcp.server.fastmcp import Context, FastMCP
     except ImportError:
         class FastMCP:
             def __init__(self, name: str, description: str = ""):
@@ -25,13 +25,15 @@ except ImportError:
             def run(self, **kwargs):
                 print(f"FastMCP {self.name} iniciado.")
         class Context:  # type: ignore
-            async def report_progress(self, progress: float, total: Optional[float] = None, message: Optional[str] = None) -> None: pass
+            async def report_progress(self, progress: float, total: float | None = None, message: str | None = None) -> None: pass
             async def info(self, message: str, **kwargs: Any) -> None: pass
-from pydantic import Field
-import os
-import tempfile
-import shutil
 import asyncio
+import os
+import shutil
+import tempfile
+
+from pydantic import Field
+
 
 def reportar_progreso_seguro(ctx: Any, progreso: float, total: float, mensaje: str) -> None:
     """Envía telemetría de progreso a FastMCP de forma segura y no bloqueante."""
@@ -47,65 +49,67 @@ def reportar_progreso_seguro(ctx: Any, progreso: float, total: float, mensaje: s
         pass
 
 from ce3x_mcp.core.models import (
-    ProyectoCertificacion,
     DatosAdministrativos,
     DatosGenerales,
-    ResultadoCalificacion,
     InstalacionTermica,
-    CerramientoOpaco,
-    HuecoVentana,
-    MedidaMejora
-)
-from ce3x_mcp.services.catastro import consultar_catastro_por_rc
-from ce3x_mcp.services.ce3x_engine_connector import verificar_instalacion_ce3x, obtener_escalas_oficiales_zona
-from ce3x_mcp.services.cte_climate import (
-    obtener_zona_climatica,
-    estimar_transmitancias_por_ano,
-    calcular_calificacion_energetica_simplificada,
-    FACTORES_PASO
-)
-from ce3x_mcp.services.xml_builder import generar_xml_oficial_30
-from ce3x_mcp.services.pdf_compiler import compilar_pdf_desde_xml
-from ce3x_mcp.services.cex_codec import (
-    guardar_fichero_cex_completo,
-    inyectar_patrones_sombra_en_cex,
-    leer_patrones_sombra_de_cex,
-    leer_envolvente_de_cex,
-    inyectar_envolvente_en_cex,
-    leer_instalaciones_de_cex,
-    inyectar_instalaciones_en_cex,
-)
-from ce3x_mcp.services.shadow_engine import (
-    calcular_patron_sombras_real_desde_rc,
-    calcular_matriz_48_sectores_ce3x,
-    construir_poligonos_ce3x,
+    ProyectoCertificacion,
+    ResultadoCalificacion,
 )
 from ce3x_mcp.services.bim_parser import extraer_envolvente_desde_ifc
+from ce3x_mcp.services.catastro import consultar_catastro_por_rc
+from ce3x_mcp.services.ce3x_engine_connector import verificar_instalacion_ce3x
+from ce3x_mcp.services.cex_codec import (
+    guardar_fichero_cex_completo,
+    inyectar_envolvente_en_cex,
+    inyectar_instalaciones_en_cex,
+    inyectar_patrones_sombra_en_cex,
+    leer_envolvente_de_cex,
+    leer_instalaciones_de_cex,
+)
+from ce3x_mcp.services.cte_climate import (
+    FACTORES_PASO,
+    calcular_calificacion_energetica_simplificada,
+    estimar_transmitancias_por_ano,
+    obtener_zona_climatica,
+)
 from ce3x_mcp.services.equipment_parser import analizar_datos_equipo_climatizacion
 from ce3x_mcp.services.improvement_engine import calcular_paquetes_medidas_mejora
-from ce3x_mcp.services.pvgis_client import calcular_produccion_solar_pvgis
 from ce3x_mcp.services.nextgen_report import generar_informe_justificativo_nextgen
+from ce3x_mcp.services.pdf_compiler import compilar_pdf_desde_xml
 from ce3x_mcp.services.plan_parser import analizar_plano_distribucion_pdf
+from ce3x_mcp.services.pvgis_client import calcular_produccion_solar_pvgis
+from ce3x_mcp.services.shadow_engine import (
+    calcular_patron_sombras_real_desde_rc,
+    obtener_altitud_terreno_rc,
+)
+from ce3x_mcp.services.smart_folder_auditor import (
+    auditar_carpeta_inmueble,
+    certificar_inmueble_desde_carpeta,
+)
+from ce3x_mcp.services.smart_folder_auditor import (
+    organizar_carpeta_visita as organizar_carpeta_visita_impl,
+)
+from ce3x_mcp.services.technician_profile import (
+    guardar_perfil_tecnico,
+    obtener_perfil_tecnico,
+)
 from ce3x_mcp.services.trials_and_tests import (
-    registrar_visita_e_inspeccion,
-    registrar_ensayo_blower_door,
-    calcular_puentes_termicos_cte,
-    contrastar_facturas_reales,
-    calcular_sombras_estacionales_hueco,
+    calcular_demanda_acs_cte_he4 as calcular_demanda_acs_cte_he4_impl,
+)
+from ce3x_mcp.services.trials_and_tests import (
     calcular_patron_sombras_edificio_colindante,
+    calcular_puentes_termicos_cte,
+    calcular_sombras_estacionales_hueco,
+    contrastar_facturas_reales,
     estimar_parametros_terciario_comercial,
+    registrar_ensayo_blower_door,
     registrar_ensayo_flujometria_termica_iso9869,
-    calcular_transmitancia_ventana_iso10077,
-    calcular_demanda_acs_cte_he4
+    registrar_visita_e_inspeccion,
 )
-from ce3x_mcp.services.technician_profile import guardar_perfil_tecnico, obtener_perfil_tecnico
-from ce3x_mcp.services.smart_folder_auditor import auditar_carpeta_inmueble, certificar_inmueble_desde_carpeta, organizar_carpeta_visita as organizar_carpeta_visita_impl
-from ce3x_mcp.services.libraries import (
-    CATALOGO_MUROS_FACHADA,
-    CATALOGO_VIDRIOS,
-    CATALOGO_MARCOS_CARPINTERIA,
-    inferir_solucion_envolvente_por_ano
+from ce3x_mcp.services.trials_and_tests import (
+    calcular_transmitancia_ventana_iso10077 as calcular_transmitancia_ventana_iso10077_impl,
 )
+from ce3x_mcp.services.xml_builder import generar_xml_oficial_30, validar_xml_relaxng
 
 INSTRUCCIONES_SERVIDOR = (
     "Servidor MCP Oficial para Certificación Energética de Edificios en España (CE3X v3.2 / CTE DB-HE / RD 390/2021).\n\n"
@@ -143,7 +147,7 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_CATASTRO, annotations={"read_only_hint": True, "idempotent_hint": True})
 def consultar_catastro(
     referencia_catastral: Annotated[str, Field(description="Referencia Catastral oficial del inmueble (14 o 20 caracteres alfanuméricos, ej. '8014008NJ4081S0003RF').")]
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Consulta telemática a la Sede Electrónica del Catastro de España.
     
     Args:
@@ -165,26 +169,29 @@ Comportamiento y efectos secundarios:
 
 @mcp.tool(description=DESC_ZONA_CLIMATICA, annotations={"read_only_hint": True, "idempotent_hint": True})
 def determinar_zona_climatica(
-    provincia: Annotated[str, Field(description="Nombre oficial de la provincia española (ej. 'Madrid', 'A Coruña', 'Sevilla', 'Barcelona').")],
+    provincia: Annotated[str, Field(description="Nombre oficial de la provincia española (ej. 'Madrid', 'A Coruña', 'Lugo', 'Ourense', 'Pontevedra', 'Sevilla').")],
     municipio: Annotated[str, Field(description="Nombre oficial del municipio correspondiente a la provincia.")],
-    altitud_m: Annotated[float, Field(description="Altitud del inmueble sobre el nivel del mar en metros (m). Por defecto 0.0.", ge=-50.0, le=4000.0)] = 0.0
-) -> Dict[str, str]:
-    """Determina la zona climática CTE DB-HE oficial.
-    
-    Args:
-        provincia: Nombre oficial de la provincia española.
-        municipio: Nombre oficial del municipio.
-        altitud_m: Altitud en metros sobre el nivel del mar.
-        
-    Returns:
-        Diccionario con provincia, municipio, altitud y código de zona climática oficial (ej. 'D3').
-    """
-    zona = obtener_zona_climatica(provincia, municipio, altitud_m)
+    altitud_m: Annotated[float, Field(description="Altitud del inmueble sobre el nivel del mar en metros (m). Si es 0.0 y se facilita referencia_catastral en Galicia, se obtiene automáticamente del MDT2 IDEG.", ge=-50.0, le=4000.0)] = 0.0,
+    referencia_catastral: Annotated[str | None, Field(description="Referencia Catastral opcional (14 o 20 caracteres) para autodetectar la altitud exacta sobre el nivel del mar mediante MDT2 (2 m) en Galicia.")] = None,
+) -> dict[str, Any]:
+    """Determina la zona climática CTE DB-HE oficial (52 provincias + tramos de altitud Apéndice B)."""
+    alt_final = float(altitud_m or 0.0)
+    alt_origen = "Proporcionada por el usuario" if alt_final > 0 else "Base de referencia (0 m)"
+    if alt_final <= 0.0 and referencia_catastral:
+        try:
+            mdt_alt = obtener_altitud_terreno_rc(referencia_catastral)
+            if mdt_alt.get("valido") and mdt_alt.get("altitud_m") is not None:
+                alt_final = float(mdt_alt["altitud_m"])
+                alt_origen = str(mdt_alt["fuente"])
+        except Exception:
+            pass
+    zona = obtener_zona_climatica(provincia, municipio, alt_final)
     return {
         "provincia": provincia,
         "municipio": municipio,
-        "altitud_m": str(altitud_m),
-        "zona_climatica_cte": zona
+        "altitud_m": str(round(alt_final, 1)),
+        "altitud_origen": alt_origen,
+        "zona_climatica_cte": zona,
     }
 
 
@@ -200,7 +207,7 @@ Comportamiento y efectos secundarios:
 def estimar_envolvente_por_defecto(
     ano_construccion: Annotated[int, Field(description="Año de construcción del edificio según Catastro o escritura (ej. 1975, 1995, 2012).", ge=1800, le=2050)],
     zona_climatica: Annotated[str, Field(description="Zona climática CTE DB-HE asignada (ej. 'A3', 'B4', 'C1', 'D3', 'E1').")] = "C1"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Estima transmitancias térmicas de envolvente por defecto según normativa histórica.
     
     Args:
@@ -223,8 +230,8 @@ Comportamiento y efectos secundarios:
 
 @mcp.tool(description=DESC_VERIFICAR_CE3X, annotations={"read_only_hint": True, "idempotent_hint": True})
 def verificar_conexion_ce3x(
-    directorio_ce3x: Annotated[Optional[str], Field(description="Ruta absoluta al directorio de instalación de CE3X v3.2. Si es None, autodetecta en 'C:\\Program Files (x86)\\CE3Xv3.2'.")] = None
-) -> Dict[str, Any]:
+    directorio_ce3x: Annotated[str | None, Field(description="Ruta absoluta al directorio de instalación de CE3X v3.2. Si es None, autodetecta en 'C:\\Program Files (x86)\\CE3Xv3.2'.")] = None
+) -> dict[str, Any]:
     """Verifica la instalación y motores oficiales de CE3X v3.2.
     
     Args:
@@ -249,10 +256,10 @@ def calcular_calificacion_energetica(
     superficie_util: Annotated[float, Field(description="Superficie útil habitable del edificio o vivienda en metros cuadrados (m²).", gt=0.0)],
     ano_construccion: Annotated[int, Field(description="Año de construcción catastral del edificio.", ge=1800, le=2050)],
     zona_climatica: Annotated[str, Field(description="Zona climática CTE DB-HE (ej. 'C1', 'D3', 'E1').")] = "C1",
-    tipo_calefaccion: Annotated[Optional[str], Field(description="Tipo o vector energético de la calefacción: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'Biomasa', 'BombaCalor', o None.")] = None,
-    tipo_acs: Annotated[Optional[str], Field(description="Tipo o vector energético del ACS: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'BombaCalor', o None.")] = None,
+    tipo_calefaccion: Annotated[str | None, Field(description="Tipo o vector energético de la calefacción: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'Biomasa', 'BombaCalor', o None.")] = None,
+    tipo_acs: Annotated[str | None, Field(description="Tipo o vector energético del ACS: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'BombaCalor', o None.")] = None,
     tipologia: Annotated[str, Field(description="Tipología edificatoria: 'Bloque', 'Unifamiliar' o 'Terciario'.")] = "Bloque"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Calcula la calificación energética reglamentaria según escalas oficiales CE3X.
     
     Args:
@@ -301,8 +308,8 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_BIM_IFC, annotations={"read_only_hint": True, "idempotent_hint": True})
 def analizar_modelo_bim_ifc(
     ifc_path: Annotated[str, Field(description="Ruta absoluta o relativa al archivo de modelo BIM en formato IFC (.ifc, IFC2X3 o IFC4).")],
-    ctx: Optional[Context] = None
-) -> Dict[str, Any]:
+    ctx: Context | None = None
+) -> dict[str, Any]:
     """Cubicación y análisis de envolvente térmica desde modelo BIM IFC.
     
     Args:
@@ -329,8 +336,8 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_PLANO_PDF, annotations={"read_only_hint": True, "idempotent_hint": True})
 def analizar_plano_arquitectura_pdf(
     pdf_path: Annotated[str, Field(description="Ruta absoluta o relativa al archivo PDF que contiene el plano arquitectónico de distribución.")],
-    ctx: Optional[Context] = None
-) -> Dict[str, Any]:
+    ctx: Context | None = None
+) -> dict[str, Any]:
     """Análisis y extracción geométrica de planos de arquitectura en PDF.
     
     Args:
@@ -357,7 +364,7 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_FICHA_EQUIPO, annotations={"read_only_hint": True, "idempotent_hint": True})
 def analizar_ficha_equipo_clima(
     descripcion_o_ficha: Annotated[str, Field(description="Texto técnico o descripción detallada de la ficha de características del equipo de climatización (ej. 'Bomba de calor aerotérmica Daikin Altherma 8 kW con SCOP 4.2').")]
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Extracción técnica y paramétrica de equipos térmicos desde fichas o descripciones.
     
     Args:
@@ -384,7 +391,7 @@ def calcular_produccion_fotovoltaica_pvgis(
     potencia_pico_kw: Annotated[float, Field(description="Potencia pico de la instalación solar fotovoltaica en kilovatios (kWp). Por defecto 3.0 kWp.", gt=0.0)] = 3.0,
     inclinacion_grados: Annotated[float, Field(description="Inclinación de los módulos solares respecto a la horizontal en grados (0 a 90°). Por defecto 35.0°.", ge=0.0, le=90.0)] = 35.0,
     azimut_grados: Annotated[float, Field(description="Orientación o azimut de los paneles: 0° Sur, 90° Oeste, -90° Este, 180° Norte. Por defecto 0.0° (Sur).", ge=-180.0, le=180.0)] = 0.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Cálculo satelital oficial PVGIS de producción solar fotovoltaica.
     
     Args:
@@ -415,8 +422,8 @@ def proponer_medidas_mejora_rd390(
     zona_climatica: Annotated[str, Field(description="Zona climática CTE DB-HE asignada.")] = "C1",
     tipo_calefaccion: Annotated[str, Field(description="Sistema de calefacción actual del edificio.")] = "EfectoJoule",
     tipo_acs: Annotated[str, Field(description="Sistema de ACS actual del edificio.")] = "EfectoJoule",
-    ctx: Optional[Context] = None
-) -> Dict[str, Any]:
+    ctx: Context | None = None
+) -> dict[str, Any]:
     """Generación oficial de paquetes de medidas de mejora según Real Decreto 390/2021.
     
     Args:
@@ -486,8 +493,8 @@ def emitir_dictamen_subvenciones_nextgen(
     zona_climatica: Annotated[str, Field(description="Zona climática CTE DB-HE.")] = "C1",
     tipo_calefaccion: Annotated[str, Field(description="Sistema de calefacción actual.")] = "EfectoJoule",
     tipo_acs: Annotated[str, Field(description="Sistema de ACS actual.")] = "EfectoJoule",
-    paquete_mejora: Annotated[Union[int, str], Field(description="Paquete de mejora a evaluar: 1 (Envolvente SATE), 2 (Aerotermia) o 3 (Integral con Solar FV).")] = 3
-) -> Dict[str, Any]:
+    paquete_mejora: Annotated[int | str, Field(description="Paquete de mejora a evaluar: 1 (Envolvente SATE), 2 (Aerotermia) o 3 (Integral con Solar FV).")] = 3
+) -> dict[str, Any]:
     """Dictamen técnico oficial de justificación de subvenciones Next Generation EU (RD 853/2021).
     
     Args:
@@ -570,15 +577,15 @@ def generar_certificado_completo(
     codigo_postal: Annotated[str, Field(description="Código postal oficial de 5 dígitos (ej. '15001', '28001').")],
     superficie_util: Annotated[float, Field(description="Superficie útil habitable del inmueble en metros cuadrados (m²).", gt=0.0)],
     ano_construccion: Annotated[int, Field(description="Año de construcción del edificio según Catastro o proyecto.", ge=1800, le=2050)],
-    tipo_calefaccion: Annotated[Optional[str], Field(description="Sistema térmico de calefacción instalado.")] = None,
-    tipo_acs: Annotated[Optional[str], Field(description="Sistema de agua caliente sanitaria instalado.")] = None,
-    referencia_catastral: Annotated[Optional[str], Field(description="Referencia Catastral oficial del inmueble.")] = None,
-    directorio_salida: Annotated[Optional[str], Field(description="Ruta al directorio donde se guardarán los archivos generados. Si es None, usa carpeta temporal.")] = None,
+    tipo_calefaccion: Annotated[str | None, Field(description="Sistema térmico de calefacción instalado.")] = None,
+    tipo_acs: Annotated[str | None, Field(description="Sistema de agua caliente sanitaria instalado.")] = None,
+    referencia_catastral: Annotated[str | None, Field(description="Referencia Catastral oficial del inmueble.")] = None,
+    directorio_salida: Annotated[str | None, Field(description="Ruta al directorio donde se guardarán los archivos generados. Si es None, usa carpeta temporal.")] = None,
     tipologia: Annotated[str, Field(description="Tipología del edificio: 'Bloque', 'Unifamiliar' o 'Terciario'.")] = "Bloque",
     incluir_sombras_reales: Annotated[bool, Field(description="Si True y hay referencia_catastral, calcula el patrón de sombras real desde Catastro INSPIRE + MDT2 Galicia y lo inyecta en el .cex (por defecto False).")] = False,
     planta_observador: Annotated[int, Field(description="Planta del inmueble (0=baja, 1=primera, 2=segunda...) para calcular la cota real de sombras si incluir_sombras_reales=True.", ge=0, le=50)] = 1,
-    ctx: Optional[Context] = None
-) -> Dict[str, Any]:
+    ctx: Context | None = None
+) -> dict[str, Any]:
     """Generación integral de entregables oficiales (.cex, .xml v3.0, .pdf).
     
     Args:
@@ -702,6 +709,7 @@ def generar_certificado_completo(
     # 1. Generar XML Oficial Limpio (validado RelaxNG, sin Centro Juvenil ni 1006 kW)
     reportar_progreso_seguro(ctx, 75, 100, "Compilando XML v3.0 RelaxNG y PDF con Typst...")
     xml_content = generar_xml_oficial_30(proyecto, res)
+    val_relaxng = validar_xml_relaxng(xml_content)
     if es_carpeta_cert:
         xml_path = os.path.join(out_dir, "Certificado_Oficial_Registro.xml")
         cex_path = os.path.join(out_dir, "Proyecto_CE3X.cex")
@@ -741,6 +749,31 @@ def generar_certificado_completo(
         except Exception as e:
             sombras_reales_info = {"valido": False, "aviso": f"No se pudieron calcular sombras reales: {e}"}
 
+    # Convertir instalaciones reales a formato OBJ 5 si se especificaron equipos
+    instalaciones_cex = None
+    if tipo_calefaccion or tipo_acs:
+        if tipo_calefaccion and tipo_acs and tipo_calefaccion.strip().lower() == tipo_acs.strip().lower() and "aerotermia" not in tc.lower() and "bomba" not in tc.lower():
+            instalaciones_cex = [{
+                "nombre": f"Sistema Mixto {tc}",
+                "tipo_servicio": "MixtoCalACS",
+                "tecnologia": tec_cal,
+                "vector_energetico": comb_cal_vec,
+                "rendimiento_estacional": 0.95 if "condensacion" in tc.lower() else (1.0 if "joule" in tc.lower() else 0.80),
+                "cobertura_pct": 100.0,
+            }]
+        else:
+            instalaciones_cex = [
+                {
+                    "nombre": inst.nombre,
+                    "tipo_servicio": inst.tipo_servicio,
+                    "tecnologia": inst.tecnologia,
+                    "vector_energetico": inst.vector_energetico,
+                    "rendimiento_estacional": inst.rendimiento_estacional,
+                    "cobertura_pct": inst.cobertura_pct,
+                }
+                for inst in instalaciones
+            ]
+
     guardar_fichero_cex_completo(
         ruta_salida=cex_path,
         nombre_edificio=nombre_edificio,
@@ -758,6 +791,7 @@ def generar_certificado_completo(
         razon_social=empresa_tec,
         tipologia="ViviendaBloque",
         patrones_sombra=patrones_sombra_lista,
+        instalaciones=instalaciones_cex,
     )
 
     return {
@@ -768,6 +802,7 @@ def generar_certificado_completo(
             "demanda_calefaccion": calc.get("letra_demanda_calefaccion", calc["calificacion_global_emisiones"])
         },
         "archivo_xml_oficial": xml_path,
+        "validacion_relaxng": val_relaxng,
         "archivo_pdf_oficial": pdf_res if pdf_ok else f"No se pudo compilar PDF: {pdf_res}",
         "archivo_cex_ce3x": cex_path,
         "carta_solar_sombras_png": carta_solar_png if (carta_solar_png and os.path.exists(carta_solar_png)) else None,
@@ -792,7 +827,7 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_ORGANIZAR_CARPETA, annotations={"read_only_hint": False, "destructive_hint": False})
 def organizar_carpeta_visita(
     ruta_carpeta: Annotated[str, Field(description="Ruta absoluta o relativa a la carpeta raíz de la visita técnica.")]
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Crea la estructura estándar de 5 carpetas y clasifica archivos de visita.
     
     Args:
@@ -815,8 +850,8 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_AUDITAR_CARPETA, annotations={"read_only_hint": True, "idempotent_hint": True})
 def auditar_carpeta_visita(
     ruta_carpeta: Annotated[str, Field(description="Ruta a la carpeta de visita técnica a auditar.")],
-    ctx: Optional[Context] = None
-) -> Dict[str, Any]:
+    ctx: Context | None = None
+) -> dict[str, Any]:
     """Auditoría de integridad documental para carpetas de visita técnica.
     
     Args:
@@ -844,13 +879,13 @@ Comportamiento y efectos secundarios:
 def certificar_desde_carpeta_visita(
     ruta_carpeta: Annotated[str, Field(description="Ruta a la carpeta que contiene los archivos de la visita técnica.")],
     orientacion_principal: Annotated[str, Field(description="Orientación predominante de la fachada principal: 'Sur', 'Norte', 'Este', 'Oeste', etc.")] = "Sur",
-    tipo_calefaccion: Annotated[Optional[str], Field(description="Vector de calefacción: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'BombaCalor', etc.")] = None,
-    tipo_acs: Annotated[Optional[str], Field(description="Vector de ACS: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'BombaCalor', etc.")] = None,
-    nombre_edificio: Annotated[Optional[str], Field(description="Nombre o denominación del edificio.")] = None,
+    tipo_calefaccion: Annotated[str | None, Field(description="Vector de calefacción: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'BombaCalor', etc.")] = None,
+    tipo_acs: Annotated[str | None, Field(description="Vector de ACS: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'BombaCalor', etc.")] = None,
+    nombre_edificio: Annotated[str | None, Field(description="Nombre o denominación del edificio.")] = None,
     incluir_sombras_reales: Annotated[bool, Field(description="Si True, calcula el patrón de sombras real desde Catastro INSPIRE + MDT2 Galicia y lo inyecta en Proyecto_CE3X.cex (por defecto False).")] = False,
     planta_observador: Annotated[int, Field(description="Planta del inmueble (0=baja, 1=primera, 2=segunda...) para el cálculo de sombras si incluir_sombras_reales=True.", ge=0, le=50)] = 1,
-    ctx: Optional[Context] = None
-) -> Dict[str, Any]:
+    ctx: Context | None = None
+) -> dict[str, Any]:
     """Certificación automatizada integral desde carpeta de visita técnica.
     
     Args:
@@ -891,20 +926,24 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_VISITA_PRESENCIAL, annotations={"read_only_hint": False, "destructive_hint": False})
 def registrar_visita_presencial(
     fecha_visita: Annotated[str, Field(description="Fecha de la visita presencial en formato YYYY-MM-DD (ej. '2026-10-17').")],
-    pruebas_realizadas: Annotated[str, Field(description="Descripción de las pruebas y comprobaciones in situ realizadas (ej. 'Inspección visual de cerramientos, medición láser, toma de datos de caldera').")],
+    pruebas_realizadas: Annotated[str | list[str], Field(description="Lista o texto separado por comas de las pruebas realizadas in situ (ej. ['inspeccion_visual', 'medicion_laser'] o 'Inspección visual, medición láser, comprobación de caldera').")],
     observaciones_tecnicas: Annotated[str, Field(description="Observaciones técnicas adicionales recogidas durante la inspección.")] = ""
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Registro oficial de visita presencial conforme al Real Decreto 390/2021.
     
     Args:
         fecha_visita: Fecha en formato estándar ISO YYYY-MM-DD.
-        pruebas_realizadas: Detalle de las comprobaciones realizadas in situ.
+        pruebas_realizadas: Detalle o lista de las comprobaciones realizadas in situ.
         observaciones_tecnicas: Notas técnicas complementarias.
         
     Returns:
         Diccionario con los datos del registro oficial de visita presencial y confirmación reglamentaria.
     """
-    return registrar_visita_e_inspeccion(fecha_visita, pruebas_realizadas, observaciones_tecnicas)
+    if isinstance(pruebas_realizadas, str):
+        lista_pruebas = [p.strip() for p in pruebas_realizadas.replace(";", ",").split(",") if p.strip()]
+    else:
+        lista_pruebas = [str(p).strip() for p in pruebas_realizadas if str(p).strip()]
+    return registrar_visita_e_inspeccion(fecha_visita, lista_pruebas, observaciones_tecnicas)
 
 
 DESC_BLOWER_DOOR = """Procesa un ensayo de estanqueidad al aire según norma UNE-EN ISO 9972 (Blower Door), calculando la tasa de renovación n50 (renovaciones/hora), la permeabilidad q50 (m³/h·m²) y la tasa de infiltración de aire para CE3X.
@@ -920,7 +959,7 @@ def registrar_ensayo_estanqueidad_blower_door(
     volumen_neto_m3: Annotated[float, Field(description="Volumen interno neto del espacio calefactado en metros cúbicos (m³).", gt=0.0)],
     superficie_envolvente_m2: Annotated[float, Field(description="Superficie total de la envolvente térmica interior en metros cuadrados (m²).", gt=0.0)],
     caudal_50pa_m3h: Annotated[float, Field(description="Caudal de fuga de aire medido a 50 Pa de presión en metros cúbicos por hora (m³/h).", gt=0.0)]
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Procesamiento y cálculo normativo de ensayo Blower Door (ISO 9972).
     
     Args:
@@ -948,7 +987,7 @@ def calcular_puentes_termicos(
     perimetro_forjado_m: Annotated[float, Field(description="Longitud total de frentes de forjado en fachada en metros (m).", ge=0.0)] = 0.0,
     perimetro_huecos_m: Annotated[float, Field(description="Perímetro total de contornos de huecos y ventanas en metros (m).", ge=0.0)] = 0.0,
     longitud_pilares_m: Annotated[float, Field(description="Longitud total de pilares integrados en fachada exterior en metros (m).", ge=0.0)] = 0.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Cálculo normativo de puentes térmicos lineales integrados según CTE DA DB-HE/3.
     
     Args:
@@ -986,7 +1025,7 @@ def configurar_perfil_tecnico_colegiado(
     telefono: Annotated[str, Field(description="Teléfono de contacto profesional.")] = "",
     email: Annotated[str, Field(description="Correo electrónico profesional de contacto.")] = "",
     comunidad_autonoma: Annotated[str, Field(description="Comunidad Autónoma donde ejerce habitualmente la actividad.")] = "Galicia"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Configuración y persistencia del perfil profesional del técnico competente.
     
     Args:
@@ -1041,7 +1080,7 @@ def calcular_sombras_hueco(
     retranqueo_m: Annotated[float, Field(description="Profundidad del retranqueo de la ventana respecto al plano exterior de fachada en metros (m).", ge=0.0)] = 0.0,
     vuelo_voladizo_m: Annotated[float, Field(description="Saliente o vuelo del voladizo o alero superior en metros (m).", ge=0.0)] = 0.0,
     tiene_toldo: Annotated[bool, Field(description="Indica si el hueco dispone de toldo u obstáculo móvil exterior de protección solar.")] = False
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Cálculo normativo de factores de sombra propios para ventanas y huecos (CTE DB-HE).
     
     Args:
@@ -1072,7 +1111,7 @@ def contrastar_consumo_facturas_reales(
     electricidad_real_kwh: Annotated[float, Field(description="Consumo eléctrico real facturado de los últimos 12 meses en kWh.", ge=0.0)] = 0.0,
     gas_natural_real_kwh: Annotated[float, Field(description="Consumo real de gas natural de los últimos 12 meses en kWh.", ge=0.0)] = 0.0,
     gasoleo_real_litros: Annotated[float, Field(description="Consumo real de gasóleo de calefacción de los últimos 12 meses en litros.", ge=0.0)] = 0.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Contraste y validación de consumo teórico vs facturas energéticas reales (RD 390/2021).
     
     Args:
@@ -1101,7 +1140,7 @@ def calcular_sombras_obstaculo_edificio_enfrente(
     altura_edificio_m: Annotated[float, Field(description="Altura del edificio u obstáculo de enfrente en metros (m) medida por encima del centro del hueco evaluado.", gt=0.0)],
     orientacion_fachada: Annotated[str, Field(description="Orientación de la fachada que recibe la sombra: 'Sur', 'Norte', 'Este', 'Oeste', 'Sureste', 'Suroeste', 'Noreste', 'Noroeste'.")],
     descripcion_obstaculo: Annotated[str, Field(description="Descripción del obstáculo remoto (ej. 'Edificio de 6 plantas enfrente').")] = "Edificio colindante"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Cálculo geométrico solar de patrones de sombra de obstáculos remotos (CTE DB-HE Anejo E).
     
     Args:
@@ -1130,7 +1169,7 @@ def calcular_parametros_terciario_local_comercial(
     superficie_util_m2: Annotated[float, Field(description="Superficie útil del local comercial en metros cuadrados (m²).", gt=0.0)],
     tipo_luminaria: Annotated[str, Field(description="Tecnología de iluminación principal: 'LED', 'Fluorescencia', 'Halogena', 'Incandescente'.")] = "LED",
     nivel_iluminacion_lux: Annotated[float, Field(description="Nivel medio de iluminancia mantenida en lux según exigencias de la actividad (CTE DB-HE3). Por defecto 500 lux.", gt=0.0)] = 500.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Estimación normativa de parámetros de iluminación, VEEI y ventilación en edificios terciarios.
     
     Args:
@@ -1160,7 +1199,7 @@ def registrar_ensayo_flujometria_termica_in_situ(
     temp_exterior_media_c: Annotated[float, Field(description="Temperatura media del aire exterior durante el ensayo en grados Celsius (°C).")],
     duracion_ensayo_horas: Annotated[float, Field(description="Duración total del registro continuo en horas (mínimo 72 h según ISO 9869-1).", ge=24.0)] = 72.0,
     elemento_analizado: Annotated[str, Field(description="Descripción del cerramiento ensayado (ej. 'Muro de fachada de ladrillo visto').")] = "Muro de fachada exterior"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Cálculo y acreditación oficial de ensayo de flujometría térmica in situ (ISO 9869-1).
     
     Args:
@@ -1192,7 +1231,7 @@ def calcular_transmitancia_ventana_iso10077(
     u_marco_w_m2k: Annotated[float, Field(description="Transmitancia térmica del marco Uf en W/m²K (ej. 5.7 para metálico sin RPT, 3.2 con RPT, 2.2 para madera, 1.8 para PVC).", gt=0.0)],
     fraccion_marco: Annotated[float, Field(description="Fracción de superficie ocupada por el marco respecto al hueco total (0.10 a 0.50). Por defecto 0.20 (20%).", ge=0.05, le=0.60)] = 0.20,
     tipo_intercalario: Annotated[str, Field(description="Tipo de espaciador o intercalario del doble acristalamiento: 'aluminio' o 'calido_warm_edge'.")] = "aluminio"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Cálculo analítico de transmitancia térmica de ventana Uw según UNE-EN ISO 10077-1.
     
     Args:
@@ -1206,7 +1245,7 @@ def calcular_transmitancia_ventana_iso10077(
     Returns:
         Diccionario con transmitancia global Uw (W/m²K), área total del hueco (m²), desglose de áreas de vidrio y marco y puente térmico lineal intercalario.
     """
-    return calcular_transmitancia_ventana_iso10077(ancho_m, alto_m, u_vidrio_w_m2k, u_marco_w_m2k, fraccion_marco, tipo_intercalario)
+    return calcular_transmitancia_ventana_iso10077_impl(ancho_m, alto_m, u_vidrio_w_m2k, u_marco_w_m2k, fraccion_marco, tipo_intercalario)
 
 
 DESC_DEMANDA_ACS = """Calcula la demanda normativa obligatoria de Agua Caliente Sanitaria (ACS) a 60 °C en litros/día según las tablas oficiales del Código Técnico de la Edificación CTE DB-HE4 y la temperatura de agua fría de red.
@@ -1220,10 +1259,10 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_DEMANDA_ACS, annotations={"read_only_hint": True, "idempotent_hint": True})
 def calcular_demanda_acs_cte_he4(
     numero_dormitorios: Annotated[int, Field(description="Número de dormitorios de la vivienda (para residenciales privados).", ge=0)] = 3,
-    numero_personas: Annotated[Optional[float], Field(description="Número de personas u ocupantes directos calculados o previstos.")] = None,
+    numero_personas: Annotated[float | None, Field(description="Número de personas u ocupantes directos calculados o previstos.")] = None,
     provincia: Annotated[str, Field(description="Provincia donde se ubica el edificio para fijar la temperatura de agua de red (ej. 'Madrid', 'A Coruña', 'Sevilla').")] = "A Coruña",
     tipo_edificio: Annotated[str, Field(description="Tipología de uso: 'ViviendaUnifamiliar', 'ViviendaBloque', 'Hotel_3_estrellas', 'Hospital', 'Residencia', 'Gimnasio'.")] = "ViviendaBloque"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Cálculo reglamentario de demanda de ACS a 60 °C según CTE DB-HE4.
     
     Args:
@@ -1235,7 +1274,7 @@ def calcular_demanda_acs_cte_he4(
     Returns:
         Diccionario con demanda diaria a 60 °C (litros/día), demanda energética anual (kWh/año) y temperatura de agua de red provincial.
     """
-    return calcular_demanda_acs_cte_he4(
+    return calcular_demanda_acs_cte_he4_impl(
         numero_dormitorios=numero_dormitorios,
         numero_personas=numero_personas,
         provincia=provincia,
@@ -1257,10 +1296,10 @@ def calcular_patron_sombras_catastro_real(
     planta_observador: Annotated[int, Field(description="Planta del inmueble analizado (0=baja, 1=primera, 2=segunda...). Por defecto 1.", ge=0, le=50)] = 1,
     altura_planta_m: Annotated[float, Field(description="Altura media de planta entre forjados en metros para extruir edificios vecinos. Por defecto 3.0 m.", gt=2.0, le=6.0)] = 3.0,
     radio_m: Annotated[float, Field(description="Radio de búsqueda de edificios y relieve alrededor del inmueble en metros (50 a 250 m). Por defecto 150.0 m.", ge=50.0, le=250.0)] = 150.0,
-    nombre_patron: Annotated[Optional[str], Field(description="Nombre personalizado para el patrón de sombras en CE3X. Si es None se genera automáticamente.")] = None,
-    ruta_carta_solar_png: Annotated[Optional[str], Field(description="Ruta opcional de salida (.png) para guardar la lámina gráfica de Carta Solar CE3X.")] = None,
-    ctx: Optional[Context] = None,
-) -> Dict[str, Any]:
+    nombre_patron: Annotated[str | None, Field(description="Nombre personalizado para el patrón de sombras en CE3X. Si es None se genera automáticamente.")] = None,
+    ruta_carta_solar_png: Annotated[str | None, Field(description="Ruta opcional de salida (.png) para guardar la lámina gráfica de Carta Solar CE3X.")] = None,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
     """Cálculo real de patrón de sombras CE3X (polígonos + matriz 48 sectores) desde Catastro INSPIRE + MDT2."""
     reportar_progreso_seguro(ctx, 20, 100, f"Consultando Catastro INSPIRE y MDT2 para {referencia_catastral}...")
     res = calcular_patron_sombras_real_desde_rc(
@@ -1290,12 +1329,12 @@ def inyectar_sombras_reales_en_cex(
     planta_observador: Annotated[int, Field(description="Planta del inmueble analizado (0=baja, 1=primera, 2=segunda...). Por defecto 1.", ge=0, le=50)] = 1,
     altura_planta_m: Annotated[float, Field(description="Altura media entre forjados en metros para edificios vecinos. Por defecto 3.0 m.", gt=2.0, le=6.0)] = 3.0,
     radio_m: Annotated[float, Field(description="Radio de entorno en metros (50 a 250 m). Por defecto 150.0 m.", ge=50.0, le=250.0)] = 150.0,
-    nombre_patron: Annotated[Optional[str], Field(description="Nombre con el que aparecerá el patrón en CE3X (ej. 'Entorno Real P2').")] = None,
-    ruta_cex_salida: Annotated[Optional[str], Field(description="Ruta opcional del nuevo archivo .cex. Si es None, actualiza ruta_cex_entrada creando copia .bak.")] = None,
+    nombre_patron: Annotated[str | None, Field(description="Nombre con el que aparecerá el patrón en CE3X (ej. 'Entorno Real P2').")] = None,
+    ruta_cex_salida: Annotated[str | None, Field(description="Ruta opcional del nuevo archivo .cex. Si es None, actualiza ruta_cex_entrada creando copia .bak.")] = None,
     guardar_carta_solar_png: Annotated[bool, Field(description="Si True, guarda la lámina PNG de Carta Solar CE3X junto al archivo .cex. Por defecto True.")] = True,
     crear_backup: Annotated[bool, Field(description="Crea copia de seguridad .bak si se sobrescribe el archivo original. Por defecto True.")] = True,
-    ctx: Optional[Context] = None,
-) -> Dict[str, Any]:
+    ctx: Context | None = None,
+) -> dict[str, Any]:
     """Calcula e inyecta un patrón de sombras real Catastro + MDT2 directamente en un archivo .cex nativo de CE3X v3.2."""
     reportar_progreso_seguro(ctx, 20, 100, f"Calculando horizonte real Catastro + MDT2 para {referencia_catastral}...")
     destino_cex = ruta_cex_salida or ruta_cex_entrada
@@ -1351,7 +1390,7 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_LEER_ENVOLVENTE_CEX, annotations={"read_only_hint": True, "idempotent_hint": True})
 def leer_envolvente_cex(
     ruta_cex: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 a inspeccionar.")]
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Lee cerramientos opacos, huecos y puentes térmicos (OBJ 4) de un archivo .cex."""
     return leer_envolvente_de_cex(ruta_cex)
 
@@ -1367,16 +1406,16 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_INYECTAR_ENVOLVENTE_CEX, annotations={"read_only_hint": False, "destructive_hint": False})
 def inyectar_envolvente_real_en_cex(
     ruta_cex_entrada: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 donde se inyectará la envolvente real.")],
-    opacos: Annotated[List[Dict[str, Any]], Field(description="Lista de cerramientos opacos reales. Cada dict admite: nombre, tipo ('Fachada', 'Cubierta', 'SueloTerreno', 'SueloAire', 'ParticionVertical', 'ParticionHorizontalInferior', 'ParticionHorizontalSuperior'), orientacion ('Norte','Sur','Este','Oeste','NE','NO','SE','SO'), superficie_m2 o (longitud_m, altura_m), transmitancia_u (opcional), modo_obtencion ('Por defecto' o 'Conocidas'), patron_sombra ('Sin patrón' por defecto).")],
-    huecos: Annotated[Optional[List[Dict[str, Any]]], Field(description="Lista opcional de ventanas/huecos reales. Cada dict admite: nombre, cerramiento_asociado (nombre exacto del opaco padre), ancho_m, alto_m, multiplicador, porc_marco, tipo_vidrio ('Simple','Doble','Doble bajo emisivo'), tipo_marco ('Metálico sin RPT','Metálico con RPT','PVC','Madera'), u_vidrio, g_vidrio, u_marco, permeabilidad, retranqueo_m, patron_sombra ('Sin patrón' por defecto).")] = None,
-    puentes_termicos: Annotated[Optional[List[Dict[str, Any]]], Field(description="Lista opcional de puentes térmicos explícitos (tipo, cerramiento_asociado, longitud_m, psi_w_mk). Si es None y generar_pt_automaticos=True se generan según DA DB-HE/3.")] = None,
+    opacos: Annotated[list[dict[str, Any]], Field(description="Lista de cerramientos opacos reales. Cada dict admite: nombre, tipo ('Fachada', 'Cubierta', 'SueloTerreno', 'SueloAire', 'ParticionVertical', 'ParticionHorizontalInferior', 'ParticionHorizontalSuperior'), orientacion ('Norte','Sur','Este','Oeste','NE','NO','SE','SO'), superficie_m2 o (longitud_m, altura_m), transmitancia_u (opcional), modo_obtencion ('Por defecto' o 'Conocidas'), patron_sombra ('Sin patrón' por defecto).")],
+    huecos: Annotated[list[dict[str, Any]] | None, Field(description="Lista opcional de ventanas/huecos reales. Cada dict admite: nombre, cerramiento_asociado (nombre exacto del opaco padre), ancho_m, alto_m, multiplicador, porc_marco, tipo_vidrio ('Simple','Doble','Doble bajo emisivo'), tipo_marco ('Metálico sin RPT','Metálico con RPT','PVC','Madera'), u_vidrio, g_vidrio, u_marco, permeabilidad, retranqueo_m, patron_sombra ('Sin patrón' por defecto).")] = None,
+    puentes_termicos: Annotated[list[dict[str, Any]] | None, Field(description="Lista opcional de puentes térmicos explícitos (tipo, cerramiento_asociado, longitud_m, psi_w_mk). Si es None y generar_pt_automaticos=True se generan según DA DB-HE/3.")] = None,
     generar_pt_automaticos: Annotated[bool, Field(description="Genera automáticamente puentes térmicos coherentes según DA DB-HE/3 y año de construcción si no se pasan explícitos. Por defecto True.")] = True,
     ano_construccion: Annotated[int, Field(description="Año de construcción del inmueble para valores U y psi por defecto según normativa histórica.", ge=1800, le=2050)] = 1982,
-    ruta_cex_salida: Annotated[Optional[str], Field(description="Ruta opcional del nuevo archivo .cex. Si es None actualiza ruta_cex_entrada creando copia .bak.")] = None,
+    ruta_cex_salida: Annotated[str | None, Field(description="Ruta opcional del nuevo archivo .cex. Si es None actualiza ruta_cex_entrada creando copia .bak.")] = None,
     limpiar_medidas_mejora_plantilla: Annotated[bool, Field(description="Si True (recomendado), limpia las medidas de mejora heredadas de plantilla (OBJ 6 y OBJ 7[2]) para evitar referencias huérfanas a cerramientos antiguos.")] = True,
     crear_backup: Annotated[bool, Field(description="Crea copia de seguridad .bak si se sobrescribe el archivo original. Por defecto True.")] = True,
-    ctx: Optional[Context] = None,
-) -> Dict[str, Any]:
+    ctx: Context | None = None,
+) -> dict[str, Any]:
     """Serializa e inyecta la envolvente térmica real (OBJ 4) en un archivo .cex nativo de CE3X v3.2."""
     reportar_progreso_seguro(ctx, 30, 100, f"Serializando envolvente real ({len(opacos)} opacos, {len(huecos or [])} huecos) a pickle protocolo 0...")
     res = inyectar_envolvente_en_cex(
@@ -1405,7 +1444,7 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_LEER_INSTALACIONES_CEX, annotations={"read_only_hint": True, "idempotent_hint": True})
 def leer_instalaciones_cex(
     ruta_cex: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 a inspeccionar.")]
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Lee las instalaciones térmicas (OBJ 5) de un archivo .cex nativo."""
     return leer_instalaciones_de_cex(ruta_cex)
 
@@ -1421,13 +1460,13 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_INYECTAR_INSTALACIONES_CEX, annotations={"read_only_hint": False, "destructive_hint": False})
 def inyectar_instalaciones_reales_en_cex(
     ruta_cex_entrada: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 donde se inyectarán las instalaciones reales.")],
-    instalaciones: Annotated[List[Dict[str, Any]], Field(description="Lista de equipos térmicos reales. Cada dict admite: nombre, tipo_servicio ('ACS', 'Calefaccion', 'Refrigeracion', 'MixtoCalACS', 'MixtoCalRef', 'MixtoCalRefACS'), tecnologia ('Caldera Condensación', 'Caldera Estándar', 'Caldera Baja Temperatura', 'Efecto Joule', 'Bomba de Calor'/'Aerotermia', 'Maquina frigorífica'), vector_energetico ('Gas Natural', 'Electricidad', 'Gasóleo-C', 'GLP', 'Biomasa densificada (pelets)', 'Biomasa no densificada'), rendimiento_estacional (ratio/SCOP ej. 0.95 o 3.4, o % ej. 95 o 340), rendimiento_acs (opcional), rendimiento_refrigeracion (opcional), cobertura_pct (0-100, defecto 100), tiene_acumulador (bool), volumen_acumulador_l (litros).")],
-    superficie_util_m2: Annotated[Optional[float], Field(description="Superficie útil habitable en m². Si es None se lee automáticamente del Objeto 3 (Datos Generales) del .cex.", gt=0.0)] = None,
-    ruta_cex_salida: Annotated[Optional[str], Field(description="Ruta opcional del nuevo archivo .cex. Si es None actualiza ruta_cex_entrada creando copia .bak.")] = None,
+    instalaciones: Annotated[list[dict[str, Any]], Field(description="Lista de equipos térmicos reales. Cada dict admite: nombre, tipo_servicio ('ACS', 'Calefaccion', 'Refrigeracion', 'MixtoCalACS', 'MixtoCalRef', 'MixtoCalRefACS'), tecnologia ('Caldera Condensación', 'Caldera Estándar', 'Caldera Baja Temperatura', 'Efecto Joule', 'Bomba de Calor'/'Aerotermia', 'Maquina frigorífica'), vector_energetico ('Gas Natural', 'Electricidad', 'Gasóleo-C', 'GLP', 'Biomasa densificada (pelets)', 'Biomasa no densificada'), rendimiento_estacional (ratio/SCOP ej. 0.95 o 3.4, o % ej. 95 o 340), rendimiento_acs (opcional), rendimiento_refrigeracion (opcional), cobertura_pct (0-100, defecto 100), tiene_acumulador (bool), volumen_acumulador_l (litros).")],
+    superficie_util_m2: Annotated[float | None, Field(description="Superficie útil habitable en m². Si es None se lee automáticamente del Objeto 3 (Datos Generales) del .cex.", gt=0.0)] = None,
+    ruta_cex_salida: Annotated[str | None, Field(description="Ruta opcional del nuevo archivo .cex. Si es None actualiza ruta_cex_entrada creando copia .bak.")] = None,
     limpiar_medidas_mejora_plantilla: Annotated[bool, Field(description="Si True (recomendado), limpia las medidas de mejora heredadas de plantilla (OBJ 6 y OBJ 7[2]).")] = True,
     crear_backup: Annotated[bool, Field(description="Crea copia de seguridad .bak si se sobrescribe el archivo original. Por defecto True.")] = True,
-    ctx: Optional[Context] = None,
-) -> Dict[str, Any]:
+    ctx: Context | None = None,
+) -> dict[str, Any]:
     """Serializa e inyecta las instalaciones térmicas reales (OBJ 5) en un archivo .cex nativo de CE3X v3.2."""
     reportar_progreso_seguro(ctx, 30, 100, f"Serializando {len(instalaciones)} equipo(s) térmico(s) a pickle protocolo 0...")
     res = inyectar_instalaciones_en_cex(
@@ -1453,8 +1492,8 @@ Comportamiento y efectos secundarios:
 @mcp.tool(description=DESC_GESTION_CACHE, annotations={"read_only_hint": False, "destructive_hint": False})
 def gestionar_cache_ce3x(
     accion: Annotated[str, Field(description="Acción a realizar en el subsistema de caché: 'estadisticas', 'purgar_expiradas' o 'vaciar_todo'.")] = "estadisticas",
-    categoria: Annotated[Optional[str], Field(description="Categoría específica de caché a gestionar ('catastro' o 'pvgis'). Opcional.")] = None
-) -> Dict[str, Any]:
+    categoria: Annotated[str | None, Field(description="Categoría específica de caché a gestionar ('catastro' o 'pvgis'). Opcional.")] = None
+) -> dict[str, Any]:
     """Gestión y mantenimiento del subsistema de caché SQLite persistente.
     
     Args:
@@ -1467,7 +1506,7 @@ def gestionar_cache_ce3x(
     from ce3x_mcp.services.cache_manager import (
         obtener_estadisticas_cache,
         purgar_cache_expirada,
-        vaciar_cache_completa
+        vaciar_cache_completa,
     )
     act = accion.strip().lower()
     if act == "estadisticas":
