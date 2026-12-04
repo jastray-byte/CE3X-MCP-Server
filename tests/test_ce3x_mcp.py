@@ -630,6 +630,8 @@ def test_envelope_codec_and_cex_injection():
         assert lec["opacos"][1]["patron_sombra"] == "Sin patrón"
         assert lec["huecos"][0]["nombre"] == "V1 Salón Sur"
         assert lec["huecos"][0]["tipo_marco"] == "PVC"
+        assert lec["huecos"][0]["tipo_vidrio"] == "Doble bajo emisivo"
+        assert lec["huecos"][0]["porc_marco"] == "20"
         assert lec["huecos"][0]["patron_sombra"] == "Entorno Real Test"
         assert lec["huecos"][1]["tipo_marco"] == "Metálico con RPT"
 

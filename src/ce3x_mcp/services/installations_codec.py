@@ -30,7 +30,11 @@ from ce3x_mcp.services.envelope_codec import AsciiStr
 
 
 def _fmt_num(val: float, decimals: int = 2) -> str:
-    txt = f"{float(val):.{decimals}f}".rstrip("0").rstrip(".")
+    if decimals <= 0:
+        return str(round(float(val)))
+    txt = f"{float(val):.{decimals}f}"
+    if "." in txt:
+        txt = txt.rstrip("0").rstrip(".")
     return txt if txt else "0"
 
 

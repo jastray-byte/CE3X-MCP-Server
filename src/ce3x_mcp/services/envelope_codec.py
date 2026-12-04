@@ -157,14 +157,14 @@ _ORIENTACIONES_CE3X = {
 }
 
 _VIDRIOS_CE3X = {
-    "simple": ("Simple", 5.7, 0.82),
-    "doble": ("Doble", 3.3, 0.75),
-    "doble estandar": ("Doble", 3.3, 0.75),
-    "doble estándar": ("Doble", 3.3, 0.75),
-    "climalit": ("Doble", 2.8, 0.75),
-    "bajo emisivo": ("Doble bajo emisivo", 1.4, 0.65),
-    "doble bajo emisivo": ("Doble bajo emisivo", 1.4, 0.65),
     "triple": ("Doble bajo emisivo", 1.1, 0.55),
+    "doble bajo emisivo": ("Doble bajo emisivo", 1.4, 0.65),
+    "bajo emisivo": ("Doble bajo emisivo", 1.4, 0.65),
+    "climalit": ("Doble", 2.8, 0.75),
+    "doble estándar": ("Doble", 3.3, 0.75),
+    "doble estandar": ("Doble", 3.3, 0.75),
+    "doble": ("Doble", 3.3, 0.75),
+    "simple": ("Simple", 5.7, 0.82),
 }
 
 _MARCOS_CE3X = {
@@ -188,7 +188,11 @@ def normalizar_orientacion_ce3x(orientacion: str) -> str:
 
 
 def _fmt_num(val: float, decimals: int = 2) -> str:
-    txt = f"{float(val):.{decimals}f}".rstrip("0").rstrip(".")
+    if decimals <= 0:
+        return str(round(float(val)))
+    txt = f"{float(val):.{decimals}f}"
+    if "." in txt:
+        txt = txt.rstrip("0").rstrip(".")
     return txt if txt else "0"
 
 
