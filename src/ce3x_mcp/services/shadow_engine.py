@@ -1,0 +1,782 @@
+"""
+Motor de Patrones de Sombras Reales para CE3X v3.2 (Nivel 2).
+
+Calcula perfiles reales de obstáculos remotos 360° a partir de fuentes oficiales
+y gratuitas de la Administración:
+- Sede Electrónica del Catastro (OVC Consulta_CPMRC): coordenadas oficiales EPSG:4326 y EPSG:258xx.
+- Catastro INSPIRE WFS (BU.BuildingPart): huellas edificatorias exactas y plantas sobre rasante (toda España territorio común).
+- IDEG Xunta de Galicia (Mdt2_PNOA09_10 ImageServer): malla real de elevación del terreno a 2 m (Galicia).
+
+Genera:
+1. Polígonos cuadriláteros nativos CE3X en convenio exacto (Acimut -180..+180 con 0=Sur, -90=Este, +90=Oeste; Elevación 0..90).
+2. Matriz oficial de 48 sectores de sombreamiento (0..100%) mediante intersección geométrica exacta con Shapely
+   sobre la carta solar de 4 bandas estacionales (10 + 12 + 12 + 14 = 48 celdas, Península lat 39.5° / Canarias lat 28.0°).
+3. Lámina gráfica de Carta Solar CE3X en PNG (auditable ante el registro autonómico / INEGA).
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import os
+import re
+import xml.etree.ElementTree as ET
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import requests
+from PIL import Image, ImageDraw, ImageFont
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
+
+IDEG_MDT2_URL = "https://ideg.xunta.gal/servizos/rest/services/Elevacions/Mdt2_PNOA09_10/ImageServer/exportImage"
+CATASTRO_WFS_BU = "https://ovc.catastro.meh.es/INSPIRE/wfsBU.aspx"
+CATASTRO_COORD_URL = "https://ovc.catastro.meh.es/ovcservweb/ovcswlocalizacionrc/ovccoordenadas.asmx/Consulta_CPMRC"
+HEADERS = {"User-Agent": "CE3X-MCP-Server/1.6 (Certificacion Energetica Oficial)"}
+
+# Estructura oficial de las 48 celdas de la Carta Solar CE3X v3.2:
+# 4 bandas de declinación (21 Dic -> Feb/Oct -> Mar/Sep -> Abr/Ago -> 21 Jun)
+# con 10 + 12 + 12 + 14 = 48 celdas (pares mañana/tarde simétricos desde las 12:00).
+_DECL_EDGES = (-23.45, -11.725, 0.0, 11.725, 23.45)
+_BAND_HOURS = (
+    ((11, 12), (10, 11), (9, 10), (8, 9), (7, 8)),                         # Banda 0: 10 celdas (0..9)
+    ((11, 12), (10, 11), (9, 10), (8, 9), (7, 8), (6, 7)),                 # Banda 1: 12 celdas (10..21)
+    ((11, 12), (10, 11), (9, 10), (8, 9), (7, 8), (6, 7)),                 # Banda 2: 12 celdas (22..33)
+    ((11, 12), (10, 11), (9, 10), (8, 9), (7, 8), (6, 7), (5, 6)),         # Banda 3: 14 celdas (34..47)
+)
+
+_CACHED_CELL_POLYS: Dict[bool, List[Polygon]] = {}
+
+
+# ==============================================================================
+# 1. COORDENADAS CATASTRALES OFICIALES Y DETECCIÓN DE HUSO UTM (TODA ESPAÑA)
+# ==============================================================================
+def _consultar_ovc_coordenadas(rc14: str, srs: str) -> Tuple[float, float, str]:
+    resp = requests.get(
+        CATASTRO_COORD_URL,
+        params={"Provincia": "", "Municipio": "", "SRS": srs, "RC": rc14},
+        headers=HEADERS,
+        timeout=20,
+    )
+    resp.raise_for_status()
+    root = ET.fromstring(resp.content)  # nosec B314
+    xcen: Optional[float] = None
+    ycen: Optional[float] = None
+    ldt = ""
+    for el in root.iter():
+        tag = el.tag.split("}")[-1]
+        if tag == "xcen" and el.text:
+            xcen = float(el.text.strip())
+        elif tag == "ycen" and el.text:
+            ycen = float(el.text.strip())
+        elif tag == "ldt" and el.text:
+            ldt = el.text.strip()
+    if xcen is None or ycen is None:
+        raise ValueError(f"Catastro OVC no devolvió coordenadas {srs} para la referencia '{rc14}'.")
+    return xcen, ycen, ldt
+
+
+def refcat_a_coordenadas_oficiales(referencia_catastral: str) -> Dict[str, Any]:
+    """Obtiene lat/lon (EPSG:4326) y UTM proyectado (EPSG:25828/29/30/31) desde Catastro OVC."""
+    rc14 = referencia_catastral.strip().upper()[:14]
+    if len(rc14) < 14:
+        raise ValueError(f"Referencia catastral inválida (se requieren al menos 14 caracteres): '{referencia_catastral}'")
+
+    lon, lat, direccion = _consultar_ovc_coordenadas(rc14, "EPSG:4326")
+    es_canarias = lat < 31.0
+    if es_canarias:
+        epsg_utm = 25828
+    elif lon < -6.0:
+        epsg_utm = 25829
+    elif lon < 0.0:
+        epsg_utm = 25830
+    else:
+        epsg_utm = 25831
+
+    x_utm, y_utm, dir_utm = _consultar_ovc_coordenadas(rc14, f"EPSG:{epsg_utm}")
+    en_galicia = (41.75 <= lat <= 43.85) and (-9.35 <= lon <= -6.70)
+    return {
+        "refcat_14": rc14,
+        "direccion": direccion or dir_utm or rc14,
+        "latitud": round(lat, 6),
+        "longitud": round(lon, 6),
+        "epsg_utm": epsg_utm,
+        "x_utm": x_utm,
+        "y_utm": y_utm,
+        "es_canarias": es_canarias,
+        "en_galicia": en_galicia,
+    }
+
+
+# ==============================================================================
+# 2. DESCARGA DE MDT2 (IDEG GALICIA) Y EDIFICIOS 3D (CATASTRO INSPIRE WFS BU)
+# ==============================================================================
+def descargar_mdt2_galicia(
+    xmin: float, ymin: float, xmax: float, ymax: float, step_m: float = 2.0
+) -> Dict[str, Any]:
+    """Descarga malla de elevaciones MDT2 (2 m) del IDEG de la Xunta de Galicia (EPSG:25829)."""
+    cols = max(16, min(200, int(round((xmax - xmin) / step_m)) + 1))
+    rows = max(16, min(200, int(round((ymax - ymin) / step_m)) + 1))
+    resp = requests.get(
+        IDEG_MDT2_URL,
+        params={
+            "bbox": f"{xmin:.2f},{ymin:.2f},{xmax:.2f},{ymax:.2f}",
+            "bboxSR": 25829,
+            "imageSR": 25829,
+            "size": f"{cols},{rows}",
+            "format": "tiff",
+            "pixelType": "F32",
+            "interpolation": "RSP_BilinearInterpolation",
+            "f": "image",
+        },
+        headers=HEADERS,
+        timeout=30,
+    )
+    resp.raise_for_status()
+    im = Image.open(io.BytesIO(resp.content))
+    arr = np.array(im, dtype=np.float32)
+    valid = (arr > -50.0) & (arr < 2500.0) & np.isfinite(arr)
+    med = float(np.median(arr[valid])) if np.any(valid) else 0.0
+    arr = np.where(valid, arr, med)
+    return {
+        "grid": arr,
+        "xmin": xmin,
+        "ymin": ymin,
+        "xmax": xmax,
+        "ymax": ymax,
+        "rows": int(arr.shape[0]),
+        "cols": int(arr.shape[1]),
+        "z_min": float(np.min(arr)),
+        "z_max": float(np.max(arr)),
+        "fuente": "IDEG Xunta de Galicia (MDT2 PNOA 2 m)",
+    }
+
+
+def _crear_mdt_plano(xmin: float, ymin: float, xmax: float, ymax: float, z_const: float = 0.0) -> Dict[str, Any]:
+    arr = np.full((16, 16), z_const, dtype=np.float32)
+    return {
+        "grid": arr,
+        "xmin": xmin,
+        "ymin": ymin,
+        "xmax": xmax,
+        "ymax": ymax,
+        "rows": 16,
+        "cols": 16,
+        "z_min": z_const,
+        "z_max": z_const,
+        "fuente": "Terreno plano de referencia (fuera de cobertura IDEG MDT2 Galicia)",
+    }
+
+
+def sample_mdt(mdt: Dict[str, Any], x: float, y: float) -> float:
+    arr = mdt["grid"]
+    rows, cols = arr.shape
+    fx = (x - mdt["xmin"]) / max(1e-6, mdt["xmax"] - mdt["xmin"]) * (cols - 1)
+    fy = (mdt["ymax"] - y) / max(1e-6, mdt["ymax"] - mdt["ymin"]) * (rows - 1)
+    c0 = max(0, min(cols - 2, int(math.floor(fx))))
+    r0 = max(0, min(rows - 2, int(math.floor(fy))))
+    tx = max(0.0, min(1.0, fx - c0))
+    ty = max(0.0, min(1.0, fy - r0))
+    z00 = float(arr[r0, c0])
+    z10 = float(arr[r0, c0 + 1])
+    z01 = float(arr[r0 + 1, c0])
+    z11 = float(arr[r0 + 1, c0 + 1])
+    return (z00 * (1.0 - tx) + z10 * tx) * (1.0 - ty) + (z01 * (1.0 - tx) + z11 * tx) * ty
+
+
+def descargar_edificios_catastro_wfs(
+    xmin: float,
+    ymin: float,
+    xmax: float,
+    ymax: float,
+    epsg_utm: int = 25829,
+    altura_planta_m: float = 3.0,
+    altura_peto_m: float = 1.0,
+) -> List[Dict[str, Any]]:
+    """Descarga todos los cuerpos edificatorios (BU.BuildingPart) con sus plantas sobre rasante."""
+    resp = requests.get(
+        CATASTRO_WFS_BU,
+        params={
+            "service": "WFS",
+            "version": "2.0.0",
+            "request": "GetFeature",
+            "Typenames": "BU.BuildingPart",
+            "BBOX": f"{xmin:.2f},{ymin:.2f},{xmax:.2f},{ymax:.2f}",
+            "SRSName": f"EPSG::{epsg_utm}",
+        },
+        headers=HEADERS,
+        timeout=30,
+    )
+    resp.raise_for_status()
+    root = ET.fromstring(resp.content)  # nosec B314
+    parts: List[Dict[str, Any]] = []
+    for bp in root.iter():
+        if not bp.tag.endswith("BuildingPart"):
+            continue
+        gid = bp.attrib.get("{http://www.opengis.net/gml/3.2}id", "")
+        m_rc = re.search(r"BU\.([0-9A-Za-z]{14})", gid)
+        rc = m_rc.group(1).upper() if m_rc else ""
+        floors = 1
+        for el in bp.iter():
+            t = el.tag.split("}")[-1]
+            if t == "numberOfFloorsAboveGround" and el.text:
+                try:
+                    floors = max(0, int(el.text.strip()))
+                except ValueError:
+                    floors = 1
+        if floors <= 0:
+            continue
+        rings = []
+        for ext in bp.iter():
+            if ext.tag.split("}")[-1] == "exterior":
+                for pl in ext.iter():
+                    if pl.tag.split("}")[-1] == "posList" and pl.text:
+                        nums = [float(v) for v in pl.text.strip().split()]
+                        pts = [(nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2)]
+                        if len(pts) >= 3:
+                            rings.append(pts)
+        if not rings:
+            continue
+        ring = rings[0]
+        cx = sum(p[0] for p in ring) / len(ring)
+        cy = sum(p[1] for p in ring) / len(ring)
+        h_m = round(floors * altura_planta_m + altura_peto_m, 2)
+        parts.append({
+            "id": gid,
+            "refcat": rc,
+            "floors": floors,
+            "height_m": h_m,
+            "centroid": (cx, cy),
+            "ring": ring,
+        })
+    return parts
+
+
+# ==============================================================================
+# 3. RAY-CASTING 360° Y POLÍGONOS CUADRILÁTEROS NATIVOS CE3X
+# ==============================================================================
+def _ray_segment_dist(
+    ox: float, oy: float, dx: float, dy: float, x1: float, y1: float, x2: float, y2: float
+) -> Optional[float]:
+    sx, sy = x2 - x1, y2 - y1
+    denom = dx * sy - dy * sx
+    if abs(denom) < 1e-10:
+        return None
+    qpx, qpy = x1 - ox, y1 - oy
+    t = (qpx * sy - qpy * sx) / denom
+    u = (qpx * dy - qpy * dx) / denom
+    if t > 0.25 and -1e-6 <= u <= 1.0 + 1e-6:
+        return t
+    return None
+
+
+def _simplify_horizon_rdp(
+    azs: List[int], elevs: List[float], az_min: int = -135, az_max: int = 135, tol_deg: float = 2.5
+) -> List[Tuple[int, float]]:
+    pts = [(a, e) for a, e in zip(azs, elevs) if az_min <= a <= az_max]
+
+    def rdp(seq: List[Tuple[int, float]]) -> List[Tuple[int, float]]:
+        if len(seq) <= 2:
+            return seq
+        x1, y1 = seq[0]
+        x2, y2 = seq[-1]
+        dx = x2 - x1
+        best_d, idx = -1.0, 0
+        for i in range(1, len(seq) - 1):
+            px, py = seq[i]
+            t = (px - x1) / (dx or 1e-9)
+            y_interp = y1 + t * (y2 - y1)
+            d = abs(py - y_interp)
+            if d > best_d:
+                best_d, idx = d, i
+        if best_d > tol_deg:
+            return rdp(seq[: idx + 1])[:-1] + rdp(seq[idx:])
+        return [seq[0], seq[-1]]
+
+    simp = rdp(pts)
+    return [(int(a), round(float(e), 1)) for a, e in simp]
+
+
+def construir_poligonos_ce3x(
+    vertices: List[Tuple[float, float]], elev_min_umbral: float = 2.0
+) -> List[List[float]]:
+    """
+    Convierte una poligonal simplificada [(az1, el1), (az2, el2), ...] en cuadriláteros
+    nativos de CE3X v3.2: [az1, el1, az2, el2, az2, 0.0, az1, 0.0].
+    """
+    poligonos: List[List[float]] = []
+    for (a1, e1), (a2, e2) in zip(vertices[:-1], vertices[1:]):
+        if abs(a2 - a1) < 0.5:
+            continue
+        e1_c = max(0.0, min(89.0, round(float(e1), 1)))
+        e2_c = max(0.0, min(89.0, round(float(e2), 1)))
+        if max(e1_c, e2_c) < elev_min_umbral:
+            continue
+        a1_c = max(-180.0, min(180.0, round(float(a1), 1)))
+        a2_c = max(-180.0, min(180.0, round(float(a2), 1)))
+        poligonos.append([a1_c, e1_c, a2_c, e2_c, a2_c, 0.0, a1_c, 0.0])
+    return poligonos
+
+
+def calcular_horizonte_sombras_360(
+    obs_x: float,
+    obs_y: float,
+    obs_z: float,
+    mdt: Dict[str, Any],
+    building_parts: List[Dict[str, Any]],
+    exclude_refcat: str = "",
+    max_dist_m: float = 150.0,
+    tol_simplificacion_deg: float = 2.5,
+) -> Dict[str, Any]:
+    """Calcula horizonte 360° en convenio CE3X (0°=Sur, -90°=Este, +90°=Oeste, ±180°=Norte)."""
+    az_degs = list(range(-180, 181, 1))
+    elev_terrain: List[float] = []
+    elev_buildings: List[float] = []
+    elev_total: List[float] = []
+    hit_details: List[Optional[Dict[str, Any]]] = []
+
+    b_data = []
+    for bp in building_parts:
+        if exclude_refcat and bp["refcat"] == exclude_refcat:
+            continue
+        cx, cy = bp["centroid"]
+        if math.hypot(cx - obs_x, cy - obs_y) > max_dist_m + 35.0:
+            continue
+        z_base = sample_mdt(mdt, cx, cy)
+        z_top = z_base + bp["height_m"]
+        ring = bp["ring"]
+        segs = [(ring[i], ring[(i + 1) % len(ring)]) for i in range(len(ring))]
+        b_data.append((bp, z_top, segs))
+
+    for az in az_degs:
+        rad = math.radians(az)
+        dx = -math.sin(rad)
+        dy = -math.cos(rad)
+
+        max_et = 0.0
+        for dist in range(6, int(max_dist_m) + 1, 3):
+            px = obs_x + dx * dist
+            py = obs_y + dy * dist
+            if not (mdt["xmin"] <= px <= mdt["xmax"] and mdt["ymin"] <= py <= mdt["ymax"]):
+                break
+            zt = sample_mdt(mdt, px, py)
+            ang = math.degrees(math.atan2(zt - obs_z, dist))
+            if ang > max_et:
+                max_et = ang
+
+        max_eb = 0.0
+        best_hit = None
+        for bp, z_top, segs in b_data:
+            if z_top <= obs_z:
+                continue
+            min_t = None
+            for (x1, y1), (x2, y2) in segs:
+                t = _ray_segment_dist(obs_x, obs_y, dx, dy, x1, y1, x2, y2)
+                if t is not None and t <= max_dist_m:
+                    if min_t is None or t < min_t:
+                        min_t = t
+            if min_t is not None:
+                ang = math.degrees(math.atan2(z_top - obs_z, min_t))
+                if ang > max_eb:
+                    max_eb = ang
+                    best_hit = {
+                        "az": az,
+                        "dist_m": round(min_t, 1),
+                        "rel_h_m": round(z_top - obs_z, 1),
+                        "floors": bp["floors"],
+                        "refcat": bp["refcat"],
+                        "elev_deg": round(ang, 1),
+                    }
+
+        elev_terrain.append(round(max_et, 2))
+        elev_buildings.append(round(max_eb, 2))
+        elev_total.append(round(max(max_et, max_eb), 2))
+        hit_details.append(best_hit)
+
+    verts = _simplify_horizon_rdp(az_degs, elev_total, az_min=-135, az_max=135, tol_deg=tol_simplificacion_deg)
+    poligonos_ce3x = construir_poligonos_ce3x(verts)
+
+    sectors = {}
+    for sname, a0, a1 in [
+        ("Este (-112° a -68°)", -112, -68),
+        ("Sureste (-68° a -22°)", -68, -22),
+        ("Sur (-22° a +22°)", -22, 22),
+        ("Suroeste (+22° a +68°)", 22, 68),
+        ("Oeste (+68° a +112°)", 68, 112),
+    ]:
+        idxs = [i for i, a in enumerate(az_degs) if a0 <= a <= a1]
+        vals = [elev_total[i] for i in idxs]
+        hits = [hit_details[i] for i in idxs if hit_details[i] is not None]
+        dom = max(hits, key=lambda h: h["elev_deg"]) if hits else None
+        sectors[sname] = {
+            "elev_media_deg": round(sum(vals) / len(vals), 1),
+            "elev_max_deg": round(max(vals), 1),
+            "obstaculo_dominante": dom,
+        }
+
+    return {
+        "az_degs": az_degs,
+        "elev_terrain": elev_terrain,
+        "elev_buildings": elev_buildings,
+        "elev_total": elev_total,
+        "ce3x_vertices": verts,
+        "poligonos_ce3x": poligonos_ce3x,
+        "sectors": sectors,
+        "num_neighbor_parts": len(b_data),
+    }
+
+
+# ==============================================================================
+# 4. MATRIZ EXACTA DE 48 SECTORES SOLARES CE3X v3.2 (INTERSECCIÓN SHAPELY)
+# ==============================================================================
+def _sun_az_el_ce3x(lat_deg: float, decl_deg: float, hour_sol: float) -> Tuple[float, float]:
+    """Devuelve (acimut_ce3x, elevacion_deg) con 0°=Sur, -90°=Este, +90°=Oeste."""
+    phi = math.radians(lat_deg)
+    d = math.radians(decl_deg)
+    ha = math.radians((hour_sol - 12.0) * 15.0)
+    sin_el = max(-1.0, min(1.0, math.sin(phi) * math.sin(d) + math.cos(phi) * math.cos(d) * math.cos(ha)))
+    el = math.degrees(math.asin(sin_el))
+    cos_el = max(1e-9, math.cos(math.radians(el)))
+    sin_az = math.cos(d) * math.sin(ha) / cos_el
+    cos_az = (math.sin(phi) * math.cos(d) * math.cos(ha) - math.cos(phi) * math.sin(d)) / cos_el
+    return math.degrees(math.atan2(sin_az, cos_az)), el
+
+
+def _get_ce3x_48_cell_polygons(es_canarias: bool = False) -> List[Polygon]:
+    """Construye y cachea los 48 polígonos exactos de la Carta Solar CE3X v3.2."""
+    if es_canarias in _CACHED_CELL_POLYS:
+        return _CACHED_CELL_POLYS[es_canarias]
+
+    lat_deg = 28.0 if es_canarias else 39.5
+    cells: List[Polygon] = []
+    for b_idx, (d0, d1) in enumerate(zip(_DECL_EDGES[:-1], _DECL_EDGES[1:])):
+        for h0, h1 in _BAND_HOURS[b_idx]:
+            for ha, hb in ((h0, h1), (24.0 - h1, 24.0 - h0)):
+                ring: List[Tuple[float, float]] = []
+                for k in range(7):
+                    az, el = _sun_az_el_ce3x(lat_deg, d0, ha + (hb - ha) * k / 6.0)
+                    ring.append((az, max(0.0, el)))
+                for k in range(1, 7):
+                    az, el = _sun_az_el_ce3x(lat_deg, d0 + (d1 - d0) * k / 6.0, hb)
+                    ring.append((az, max(0.0, el)))
+                for k in range(1, 7):
+                    az, el = _sun_az_el_ce3x(lat_deg, d1, hb - (hb - ha) * k / 6.0)
+                    ring.append((az, max(0.0, el)))
+                for k in range(1, 6):
+                    az, el = _sun_az_el_ce3x(lat_deg, d1 - (d1 - d0) * k / 6.0, ha)
+                    ring.append((az, max(0.0, el)))
+                poly = Polygon(ring)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                cells.append(poly)
+
+    _CACHED_CELL_POLYS[es_canarias] = cells
+    return cells
+
+
+def calcular_matriz_48_sectores_ce3x(
+    poligonos_ce3x: List[List[float]], es_canarias: bool = False
+) -> List[int]:
+    """
+    Calcula el vector oficial de 48 enteros (0..100%) que CE3X v3.2 almacena en OBJ 10
+    para la simulación de sombreamiento solar directo.
+
+    Cada polígono de entrada sigue el formato nativo CE3X:
+    [az1, el1, az2, el2, az3, el3, az4, el4] (o cualquier lista de pares (az, el)).
+    """
+    if not poligonos_ce3x:
+        return [0] * 48
+
+    obs_polys = []
+    for raw_p in poligonos_ce3x:
+        if len(raw_p) < 6 or len(raw_p) % 2 != 0:
+            continue
+        pts = [(float(raw_p[i]), float(raw_p[i + 1])) for i in range(0, len(raw_p), 2)]
+        p = Polygon(pts)
+        if not p.is_valid:
+            p = p.buffer(0)
+        if not p.is_empty and p.area > 0.0:
+            obs_polys.append(p)
+
+    if not obs_polys:
+        return [0] * 48
+
+    obs_union = unary_union(obs_polys)
+    cells = _get_ce3x_48_cell_polygons(es_canarias=es_canarias)
+    matriz: List[int] = []
+    for cell in cells:
+        if cell.is_empty or cell.area <= 1e-9:
+            matriz.append(0)
+            continue
+        inter = cell.intersection(obs_union)
+        pct = int(round(100.0 * inter.area / cell.area))
+        matriz.append(max(0, min(100, pct)))
+    return matriz
+
+
+# ==============================================================================
+# 5. LÁMINA GRÁFICA DE CARTA SOLAR CE3X (PNG AUDITABLE)
+# ==============================================================================
+def renderizar_carta_solar_ce3x_png(
+    profile: Dict[str, Any],
+    lat_deg: float,
+    titulo_ubicacion: str,
+    desc_observador: str,
+    ruta_png: str,
+) -> str:
+    """Genera lámina profesional de Carta Solar CE3X v3.2 (1920x1120 px) con tabla de vértices."""
+    W, H = 1920, 1120
+    C_BLUE = (18, 77, 94)
+    C_GREEN = (116, 150, 80)
+    C_RED = (186, 52, 46)
+    C_DARK = (28, 36, 42)
+    C_MUTED = (100, 108, 114)
+    C_BG = (248, 247, 244)
+
+    def get_f(sz: int, bold: bool = False):
+        paths = (
+            [r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"]
+            if bold
+            else [r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"]
+        )
+        for p in paths:
+            try:
+                return ImageFont.truetype(p, sz)
+            except Exception:
+                pass
+        return ImageFont.load_default()
+
+    FT, FS, FH, FB, FN, FSm = get_f(28, True), get_f(16), get_f(16, True), get_f(14), get_f(13, True), get_f(12)
+
+    img = Image.new("RGB", (W, H), C_BG)
+    d = ImageDraw.Draw(img, "RGBA")
+
+    d.rectangle([0, 0, W, 88], fill=C_BLUE)
+    d.rectangle([0, 88, W, 94], fill=C_GREEN)
+    d.text((36, 14), f"CARTA SOLAR Y PATRÓN DE SOMBRAS REAL (CE3X v3.2) — {titulo_ubicacion}", fill=(255, 255, 255), font=FT)
+    d.text(
+        (36, 52),
+        f"{desc_observador}  |  Latitud {lat_deg:.2f}° N · Fuentes oficiales: Catastro INSPIRE (BU.BuildingPart) + MDT2 PNOA",
+        fill=(215, 232, 236),
+        font=FS,
+    )
+
+    cx0, cy0, cx1, cy1 = 36, 116, 1320, 1060
+    d.rounded_rectangle([cx0, cy0, cx1, cy1], radius=10, fill=(255, 255, 255), outline=(212, 208, 200), width=2)
+    d.text((cx0 + 20, cy0 + 14), "PERFIL REAL DE OBSTÁCULOS REMOTOS SOBRE TRAYECTORIAS SOLARES (0° = SUR)", fill=C_BLUE, font=FH)
+
+    gx0, gy0, gx1, gy1 = cx0 + 78, cy0 + 56, cx1 - 36, cy1 - 74
+    AZ_MIN, AZ_MAX, EL_MAX = -150.0, 150.0, 80.0
+
+    def px_az(az: float) -> float:
+        return gx0 + (az - AZ_MIN) / (AZ_MAX - AZ_MIN) * (gx1 - gx0)
+
+    def py_el(el: float) -> float:
+        return gy1 - (min(EL_MAX, max(0.0, el)) / EL_MAX) * (gy1 - gy0)
+
+    for el in range(0, 81, 10):
+        yy = py_el(el)
+        d.line([(gx0, yy), (gx1, yy)], fill=(228, 226, 220), width=1)
+        lbl = f"{el}°"
+        d.text((gx0 - d.textlength(lbl, font=FSm) - 10, yy - 7), lbl, fill=C_MUTED, font=FSm)
+    for az in range(-150, 151, 30):
+        xx = px_az(az)
+        d.line([(xx, gy0), (xx, gy1)], fill=(228, 226, 220), width=2 if az == 0 else 1)
+        card = {0: "SUR (0°)", -90: "ESTE (-90°)", 90: "OESTE (+90°)", -150: "-150°", 150: "+150°"}.get(az, f"{az:+d}°")
+        tw = d.textlength(card, font=FN if az in (-90, 0, 90) else FSm)
+        d.text((xx - tw / 2, gy1 + 10), card, fill=C_BLUE if az in (-90, 0, 90) else C_MUTED, font=FN if az in (-90, 0, 90) else FSm)
+
+    sun_curves = [
+        (23.44, "21 Junio (Solsticio verano)", (225, 145, 30), 3),
+        (11.725, "", (235, 185, 95), 1),
+        (0.0, "21 Marzo / 21 Sept. (Equinoccio)", (210, 110, 35), 2),
+        (-11.725, "", (220, 165, 115), 1),
+        (-23.44, "21 Diciembre (Solsticio invierno)", (195, 75, 45), 3),
+    ]
+    for decl_deg, slbl, scol, sw in sun_curves:
+        pts = []
+        for h_sol in np.linspace(4.0, 20.0, 240):
+            az_c, el_c = _sun_az_el_ce3x(lat_deg, decl_deg, float(h_sol))
+            if el_c >= 0.0 and AZ_MIN <= az_c <= AZ_MAX:
+                pts.append((px_az(az_c), py_el(el_c)))
+        if len(pts) >= 2:
+            d.line(pts, fill=scol, width=sw)
+            if slbl:
+                mid = pts[len(pts) // 2]
+                d.text((mid[0] - d.textlength(slbl, font=FSm) / 2, mid[1] - 16), slbl, fill=scol, font=FSm)
+
+    azs = profile["az_degs"]
+    t_pts = [(px_az(a), py_el(e)) for a, e in zip(azs, profile["elev_terrain"]) if AZ_MIN <= a <= AZ_MAX]
+    if t_pts:
+        d.polygon([(px_az(AZ_MIN), gy1)] + t_pts + [(px_az(AZ_MAX), gy1)], fill=(*C_GREEN, 65))
+        d.line(t_pts, fill=C_GREEN, width=2)
+
+    b_pts = [(px_az(a), py_el(e)) for a, e in zip(azs, profile["elev_total"]) if AZ_MIN <= a <= AZ_MAX]
+    if b_pts:
+        d.polygon([(px_az(AZ_MIN), gy1)] + b_pts + [(px_az(AZ_MAX), gy1)], fill=(*C_BLUE, 75))
+        d.line(b_pts, fill=C_BLUE, width=2)
+
+    verts = profile["ce3x_vertices"]
+    v_pts = [(px_az(a), py_el(e)) for a, e in verts]
+    if len(v_pts) >= 2:
+        d.line(v_pts, fill=C_RED, width=3)
+        for idx, (vx, vy) in enumerate(v_pts):
+            d.ellipse([vx - 5, vy - 5, vx + 5, vy + 5], fill=(255, 255, 255), outline=C_RED, width=2)
+            if idx % 2 == 0 or verts[idx][1] >= 12.0:
+                d.text((vx - 6, vy - 18), str(idx + 1), fill=C_RED, font=FN)
+
+    d.rectangle([gx0, gy0, gx1, gy1], outline=C_DARK, width=2)
+    ly, lx = cy1 - 32, gx0
+    for sw_c, ltxt in [
+        (C_BLUE, "Edificios colindantes (Catastro BU.BuildingPart)"),
+        (C_GREEN, "Relieve del terreno (MDT2 PNOA)"),
+        (C_RED, "Poligonal inyectada en CE3X (.cex)"),
+    ]:
+        d.rectangle([lx, ly + 2, lx + 18, ly + 14], fill=sw_c)
+        d.text((lx + 24, ly), ltxt, fill=C_DARK, font=FSm)
+        lx += d.textlength(ltxt, font=FSm) + 52
+
+    rx0, ry0, rx1, ry1 = 1348, 116, 1884, 1060
+    d.rounded_rectangle([rx0, ry0, rx1, ry1], radius=10, fill=(255, 255, 255), outline=(212, 208, 200), width=2)
+    d.text((rx0 + 18, ry0 + 14), "VÉRTICES DEL PATRÓN DE SOMBRAS (CE3X)", fill=C_BLUE, font=FH)
+    d.line([(rx0 + 18, ry0 + 40), (rx1 - 18, ry0 + 40)], fill=(224, 222, 216), width=1)
+
+    ty = ry0 + 50
+    for col_off in (0, 252):
+        d.rectangle([rx0 + 16 + col_off, ty, rx0 + 252 + col_off, ty + 24], fill=(235, 241, 243))
+        d.text((rx0 + 24 + col_off, ty + 4), "Nº", fill=C_BLUE, font=FN)
+        d.text((rx0 + 68 + col_off, ty + 4), "Acimut (°)", fill=C_BLUE, font=FN)
+        d.text((rx0 + 154 + col_off, ty + 4), "Elev. (°)", fill=C_BLUE, font=FN)
+
+    half = (min(len(verts), 30) + 1) // 2
+    for i, (va, ve) in enumerate(verts[:30]):
+        col_off = 0 if i < half else 252
+        row_i = i if i < half else (i - half)
+        yy = ty + 30 + row_i * 25
+        if row_i % 2 == 1:
+            d.rectangle([rx0 + 16 + col_off, yy - 2, rx0 + 252 + col_off, yy + 20], fill=(248, 249, 249))
+        d.text((rx0 + 24 + col_off, yy), f"P{i+1:02d}", fill=C_RED, font=FN)
+        d.text((rx0 + 74 + col_off, yy), f"{va:+d}°", fill=C_DARK, font=FB)
+        d.text((rx0 + 162 + col_off, yy), f"{ve:.1f}°", fill=C_DARK, font=FB)
+
+    sy = ry0 + 500
+    d.line([(rx0 + 18, sy - 10), (rx1 - 18, sy - 10)], fill=(224, 222, 216), width=1)
+    d.text((rx0 + 18, sy), "RESUMEN POR ORIENTACIÓN (OBSTÁCULOS)", fill=C_BLUE, font=FH)
+    sy += 34
+    for sname, sdata in profile["sectors"].items():
+        d.rounded_rectangle([rx0 + 16, sy, rx1 - 16, sy + 64], radius=7, fill=(247, 248, 248), outline=(224, 226, 228), width=1)
+        d.text((rx0 + 26, sy + 7), sname, fill=C_DARK, font=FN)
+        et_txt = f"Media: {sdata['elev_media_deg']:.1f}°  |  Máx: {sdata['elev_max_deg']:.1f}°"
+        d.text((rx1 - d.textlength(et_txt, font=FN) - 26, sy + 7), et_txt, fill=C_RED if sdata["elev_max_deg"] >= 20 else C_GREEN, font=FN)
+        dom = sdata["obstaculo_dominante"]
+        if dom:
+            sub = f"Obstáculo dominante: {dom['floors']} plantas · D={dom['dist_m']} m · ΔH={dom['rel_h_m']} m (α={dom['elev_deg']}°)"
+        else:
+            sub = "Horizonte despejado (sin obstáculo cercano significativo)"
+        d.text((rx0 + 26, sy + 32), sub, fill=C_MUTED, font=FSm)
+        sy += 74
+
+    d.text((rx0 + 18, ry1 - 36), f"Cuerpos edificatorios analizados: {profile['num_neighbor_parts']} (Catastro BU)", fill=C_MUTED, font=FSm)
+    d.text((36, H - 30), "CE3X-MCP-Server · Perfil real Catastro INSPIRE + MDT2 PNOA · Inyección directa en .cex (protocolo 0)", fill=C_MUTED, font=FSm)
+
+    os.makedirs(os.path.dirname(os.path.abspath(ruta_png)), exist_ok=True)
+    img.save(ruta_png, optimize=True)
+    return os.path.abspath(ruta_png)
+
+
+# ==============================================================================
+# 6. ORQUESTADOR DE ALTO NIVEL DESDE REFERENCIA CATASTRAL
+# ==============================================================================
+def calcular_patron_sombras_real_desde_rc(
+    referencia_catastral: str,
+    planta_observador: int = 1,
+    altura_planta_m: float = 3.0,
+    altura_peto_m: float = 1.0,
+    radio_m: float = 150.0,
+    nombre_patron: Optional[str] = None,
+    ruta_carta_solar_png: Optional[str] = None,
+    tol_simplificacion_deg: float = 2.5,
+) -> Dict[str, Any]:
+    """
+    Calcula el patrón de sombras real completo (polígonos CE3X + matriz de 48 sectores
+    + carta solar PNG opcional) para cualquier referencia catastral en España.
+    """
+    coords = refcat_a_coordenadas_oficiales(referencia_catastral)
+    x_c, y_c = coords["x_utm"], coords["y_utm"]
+    xmin, ymin, xmax, ymax = x_c - radio_m, y_c - radio_m, x_c + radio_m, y_c + radio_m
+
+    fuentes = [f"Catastro OVC (EPSG:{coords['epsg_utm']})", "Catastro INSPIRE WFS (BU.BuildingPart)"]
+    if coords["en_galicia"] and coords["epsg_utm"] == 25829:
+        try:
+            mdt = descargar_mdt2_galicia(xmin, ymin, xmax, ymax, step_m=2.0)
+            fuentes.append(mdt["fuente"])
+        except Exception:
+            mdt = _crear_mdt_plano(xmin, ymin, xmax, ymax, z_const=0.0)
+            fuentes.append(mdt["fuente"])
+    else:
+        mdt = _crear_mdt_plano(xmin, ymin, xmax, ymax, z_const=0.0)
+        fuentes.append(mdt["fuente"])
+
+    parts = descargar_edificios_catastro_wfs(
+        xmin, ymin, xmax, ymax,
+        epsg_utm=coords["epsg_utm"],
+        altura_planta_m=altura_planta_m,
+        altura_peto_m=altura_peto_m,
+    )
+
+    z_terreno = sample_mdt(mdt, x_c, y_c)
+    altura_obs_sobre_rasante = max(1.5, (max(0, planta_observador) + 0.5) * altura_planta_m)
+    obs_z = z_terreno + altura_obs_sobre_rasante
+
+    profile = calcular_horizonte_sombras_360(
+        obs_x=x_c,
+        obs_y=y_c,
+        obs_z=obs_z,
+        mdt=mdt,
+        building_parts=parts,
+        exclude_refcat=coords["refcat_14"],
+        max_dist_m=radio_m,
+        tol_simplificacion_deg=tol_simplificacion_deg,
+    )
+
+    poligonos = profile["poligonos_ce3x"]
+    matriz_48 = calcular_matriz_48_sectores_ce3x(poligonos, es_canarias=coords["es_canarias"])
+    nom_pat = (nombre_patron or f"Entorno Real {coords['refcat_14'][:7]} P{planta_observador}").strip()
+
+    png_generado = None
+    if ruta_carta_solar_png:
+        desc_obs = f"Observador: Planta {planta_observador} (+{altura_obs_sobre_rasante:.1f} m s/rasante, Z={obs_z:.1f} m) · Radio {int(radio_m)} m"
+        png_generado = renderizar_carta_solar_ce3x_png(
+            profile=profile,
+            lat_deg=coords["latitud"],
+            titulo_ubicacion=f"{coords['refcat_14']} ({coords['direccion']})",
+            desc_observador=desc_obs,
+            ruta_png=ruta_carta_solar_png,
+        )
+
+    return {
+        "valido": True,
+        "referencia_catastral": coords["refcat_14"],
+        "direccion": coords["direccion"],
+        "latitud": coords["latitud"],
+        "longitud": coords["longitud"],
+        "epsg_utm": coords["epsg_utm"],
+        "es_canarias": coords["es_canarias"],
+        "cota_terreno_m": round(z_terreno, 2),
+        "altura_observador_sobre_rasante_m": round(altura_obs_sobre_rasante, 2),
+        "cota_observador_m": round(obs_z, 2),
+        "num_edificios_vecinos": profile["num_neighbor_parts"],
+        "fuentes_utilizadas": fuentes,
+        "patron_ce3x": {
+            "nombre": nom_pat,
+            "poligonos": poligonos,
+            "matriz_48_sectores": matriz_48,
+            "es_canarias": coords["es_canarias"],
+            "num_poligonos": len(poligonos),
+            "sombra_media_48_pct": round(sum(matriz_48) / 48.0, 1),
+            "sombra_max_sector_pct": max(matriz_48) if matriz_48 else 0,
+            "vertices_simplificados": profile["ce3x_vertices"],
+        },
+        "resumen_sectores": profile["sectors"],
+        "carta_solar_png": png_generado,
+    }

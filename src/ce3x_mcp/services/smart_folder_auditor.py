@@ -564,7 +564,7 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> Dict[str, Any]:
 
     if not altura_detectada:
         preguntas_para_el_tecnico.append(
-            "📐 ALTURA LIBRE DE PLANTA: No se acota la altura libre de techos en el plano 2D ni en notas. Se adopta provisionalmente 2.60 m (estándar para plurifamiliar residencial de 1944). ¿Deseas confirmar esta altura o indicar la medida exacta tomada en visita?"
+            "📐 ALTURA LIBRE DE PLANTA: No se acota la altura libre de techos en el plano 2D ni en notas. Se adopta provisionalmente 2.60 m (estándar por defecto CE3X). ¿Deseas confirmar esta altura o indicar la medida exacta tomada en visita?"
         )
 
     if not rc_detectada:
@@ -634,11 +634,11 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> Dict[str, Any]:
             "superficie_util": f"{superficie_util_contrastada} m2 ({origen_superficie})",
             "altura_libre_planta": f"{altura_final} m ({'Medida en NOTAS_VISITA.txt' if altura_detectada else 'Estimada por defecto CE3X: 2.60 m'})",
             "envolvente_y_orientaciones": {
-                "tipologia": "Vivienda plurifamiliar en planta 2ª entre medianeras" if es_entre_medianeras else "Vivienda plurifamiliar",
-                "fachada_principal": f"{fachada_principal_or} (Calle Costa da Unión - Envolvente exterior en contacto con aire)",
-                "fachada_posterior": f"{fachada_posterior_or} (Patio de manzana - Envolvente exterior en contacto con aire)",
+                "tipologia": "Vivienda plurifamiliar entre medianeras" if es_entre_medianeras else "Vivienda plurifamiliar",
+                "fachada_principal": f"{fachada_principal_or} ({datos_catastro.get('direccion', 'Fachada principal')} - Envolvente exterior en contacto con aire)",
+                "fachada_posterior": f"{fachada_posterior_or} (Patio de manzana o fachada posterior - Envolvente exterior en contacto con aire)",
                 "medianeras_laterales": "Cerramientos adiabáticos en contacto con edificios colindantes (sin pérdidas térmicas hacia el exterior según CTE DB-HE)",
-                "forjados_piso_y_techo": "Particiones interiores adiabáticas (entre viviendas habitadas inferior 1ª y superior 3ª)"
+                "forjados_piso_y_techo": "Particiones horizontales a verificar según planta real (sobre local/terreno, intermedia adiabática o bajo cubierta)"
             },
             "huecos_y_ventanas": {
                 "solucion_termica": solucion_ventanas,
@@ -646,7 +646,7 @@ def auditar_carpeta_inmueble(ruta_carpeta: str) -> Dict[str, Any]:
             },
             "documentacion_grafica": {
                 "foto_edificio": foto_fachada or "No se ha depositado fotografía en FOTOS/ (opcional para portada)",
-                "plano_situacion": "Croquis oficial de parcela en página 1 de consulta catastral (8014008NJ4081S0003RF.pdf)"
+                "plano_situacion": f"Croquis oficial de parcela catastral ({rc_detectada}.pdf)" if rc_detectada else "Pendiente de consulta catastral"
             },
             "zona_climatica": f"{zona_climatica} (CTE DB-HE Apéndice B para {municipio}, {provincia})",
             "tecnico_certificador": {
@@ -696,7 +696,9 @@ def certificar_inmueble_desde_carpeta(
     tipo_calefaccion: Optional[str] = None,
     tipo_acs: Optional[str] = None,
     nombre_edificio: Optional[str] = None,
-    progress_callback: Optional[Any] = None
+    progress_callback: Optional[Any] = None,
+    incluir_sombras_reales: bool = False,
+    planta_observador: int = 1,
 ) -> Dict[str, Any]:
     """
     Ejecuta el ciclo integral de certificación automática a partir de la carpeta de visita:
@@ -739,7 +741,24 @@ def certificar_inmueble_desde_carpeta(
 
     perfil = obtener_perfil_tecnico()
 
-    # 2. Generar Archivo CEX Nativo para CE3X
+    # 2. Generar Archivo CEX Nativo para CE3X (con sombras reales Catastro + MDT2 solo si se solicita explícitamente)
+    patrones_sombra_lista = None
+    resumen_sombras_reales = None
+    carta_solar_path = None
+    if incluir_sombras_reales and rc and rc != "00000000000000000000":
+        try:
+            from ce3x_mcp.services.shadow_engine import calcular_patron_sombras_real_desde_rc
+            carta_solar_path = os.path.join(out_dir, "Carta_Solar_Sombras_CE3X.png")
+            resumen_sombras_reales = calcular_patron_sombras_real_desde_rc(
+                referencia_catastral=rc,
+                planta_observador=planta_observador,
+                ruta_carta_solar_png=carta_solar_path,
+            )
+            if resumen_sombras_reales.get("valido") and resumen_sombras_reales.get("patron_ce3x"):
+                patrones_sombra_lista = [resumen_sombras_reales["patron_ce3x"]]
+        except Exception as e:
+            resumen_sombras_reales = {"valido": False, "aviso": f"No se pudieron calcular sombras reales: {e}"}
+
     cex_path = os.path.join(out_dir, "Proyecto_CE3X.cex")
     guardar_fichero_cex_completo(
         ruta_salida=cex_path,
@@ -765,7 +784,8 @@ def certificar_inmueble_desde_carpeta(
         telefono_tecnico=perfil.get("telefono"),
         email_tecnico=perfil.get("email"),
         razon_social=perfil["razon_social"],
-        tipo_edificio="Vivienda dentro de un bloque"
+        tipo_edificio="Vivienda dentro de un bloque",
+        patrones_sombra=patrones_sombra_lista,
     )
 
     # 3. Generar Archivo XML Oficial 3.0
@@ -903,8 +923,10 @@ def certificar_inmueble_desde_carpeta(
             "pdf_informe_oficial": pdf_informe_final if os.path.exists(pdf_informe_final) else (pdf_oficial_generado if os.path.exists(pdf_oficial_generado) else f"xml2cert info: {pdf_msg}"),
             "pdf_medidas_mejora": informe_mejoras_pdf if mejoras_pdf_ok else None,
             "informe_medidas_mejora_md": informe_mejoras_md,
-            "resumen_entrega_txt": resumen_path
+            "resumen_entrega_txt": resumen_path,
+            "carta_solar_sombras_png": carta_solar_path if (carta_solar_path and os.path.exists(carta_solar_path)) else None,
         },
+        "sombras_reales_inyectadas": resumen_sombras_reales,
         "resumen_energetico": {
             "letra_emisiones": calc["calificacion_global_emisiones"],
             "emisiones_kgco2_m2": calc["emisiones_totales_kgco2_m2"],

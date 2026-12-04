@@ -66,7 +66,20 @@ from ce3x_mcp.services.cte_climate import (
 )
 from ce3x_mcp.services.xml_builder import generar_xml_oficial_30
 from ce3x_mcp.services.pdf_compiler import compilar_pdf_desde_xml
-from ce3x_mcp.services.cex_codec import guardar_fichero_cex_completo
+from ce3x_mcp.services.cex_codec import (
+    guardar_fichero_cex_completo,
+    inyectar_patrones_sombra_en_cex,
+    leer_patrones_sombra_de_cex,
+    leer_envolvente_de_cex,
+    inyectar_envolvente_en_cex,
+    leer_instalaciones_de_cex,
+    inyectar_instalaciones_en_cex,
+)
+from ce3x_mcp.services.shadow_engine import (
+    calcular_patron_sombras_real_desde_rc,
+    calcular_matriz_48_sectores_ce3x,
+    construir_poligonos_ce3x,
+)
 from ce3x_mcp.services.bim_parser import extraer_envolvente_desde_ifc
 from ce3x_mcp.services.equipment_parser import analizar_datos_equipo_climatizacion
 from ce3x_mcp.services.improvement_engine import calcular_paquetes_medidas_mejora
@@ -562,6 +575,8 @@ def generar_certificado_completo(
     referencia_catastral: Annotated[Optional[str], Field(description="Referencia Catastral oficial del inmueble.")] = None,
     directorio_salida: Annotated[Optional[str], Field(description="Ruta al directorio donde se guardarán los archivos generados. Si es None, usa carpeta temporal.")] = None,
     tipologia: Annotated[str, Field(description="Tipología del edificio: 'Bloque', 'Unifamiliar' o 'Terciario'.")] = "Bloque",
+    incluir_sombras_reales: Annotated[bool, Field(description="Si True y hay referencia_catastral, calcula el patrón de sombras real desde Catastro INSPIRE + MDT2 Galicia y lo inyecta en el .cex (por defecto False).")] = False,
+    planta_observador: Annotated[int, Field(description="Planta del inmueble (0=baja, 1=primera, 2=segunda...) para calcular la cota real de sombras si incluir_sombras_reales=True.", ge=0, le=50)] = 1,
     ctx: Optional[Context] = None
 ) -> Dict[str, Any]:
     """Generación integral de entregables oficiales (.cex, .xml v3.0, .pdf).
@@ -709,6 +724,23 @@ def generar_certificado_completo(
             shutil.move(pdf_temp, pdf_canonico)
     
     # 3. Exportar .CEX nativo completo y compatible con la interfaz CE3X (sin CENER ni Pamplona)
+    patrones_sombra_lista = None
+    sombras_reales_info = None
+    carta_solar_png = None
+    if incluir_sombras_reales and referencia_catastral:
+        try:
+            reportar_progreso_seguro(ctx, 88, 100, "Calculando patrón de sombras real (Catastro INSPIRE + MDT2)...")
+            carta_solar_png = os.path.join(out_dir, "Carta_Solar_Sombras_CE3X.png")
+            sombras_reales_info = calcular_patron_sombras_real_desde_rc(
+                referencia_catastral=referencia_catastral,
+                planta_observador=planta_observador,
+                ruta_carta_solar_png=carta_solar_png,
+            )
+            if sombras_reales_info.get("valido") and sombras_reales_info.get("patron_ce3x"):
+                patrones_sombra_lista = [sombras_reales_info["patron_ce3x"]]
+        except Exception as e:
+            sombras_reales_info = {"valido": False, "aviso": f"No se pudieron calcular sombras reales: {e}"}
+
     guardar_fichero_cex_completo(
         ruta_salida=cex_path,
         nombre_edificio=nombre_edificio,
@@ -724,9 +756,10 @@ def generar_certificado_completo(
         nif_tecnico=nif_tec,
         titulacion=tit_tec,
         razon_social=empresa_tec,
-        tipologia="ViviendaBloque"
+        tipologia="ViviendaBloque",
+        patrones_sombra=patrones_sombra_lista,
     )
-    
+
     return {
         "estado": "completado",
         "calificacion_obtenida": {
@@ -737,6 +770,8 @@ def generar_certificado_completo(
         "archivo_xml_oficial": xml_path,
         "archivo_pdf_oficial": pdf_res if pdf_ok else f"No se pudo compilar PDF: {pdf_res}",
         "archivo_cex_ce3x": cex_path,
+        "carta_solar_sombras_png": carta_solar_png if (carta_solar_png and os.path.exists(carta_solar_png)) else None,
+        "sombras_reales": sombras_reales_info,
         "resumen_energetico": calc,
         "verificacion_rigor": {
             "datos_inventados": False,
@@ -812,6 +847,8 @@ def certificar_desde_carpeta_visita(
     tipo_calefaccion: Annotated[Optional[str], Field(description="Vector de calefacción: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'BombaCalor', etc.")] = None,
     tipo_acs: Annotated[Optional[str], Field(description="Vector de ACS: 'EfectoJoule', 'GasNatural', 'Gasoleo', 'BombaCalor', etc.")] = None,
     nombre_edificio: Annotated[Optional[str], Field(description="Nombre o denominación del edificio.")] = None,
+    incluir_sombras_reales: Annotated[bool, Field(description="Si True, calcula el patrón de sombras real desde Catastro INSPIRE + MDT2 Galicia y lo inyecta en Proyecto_CE3X.cex (por defecto False).")] = False,
+    planta_observador: Annotated[int, Field(description="Planta del inmueble (0=baja, 1=primera, 2=segunda...) para el cálculo de sombras si incluir_sombras_reales=True.", ge=0, le=50)] = 1,
     ctx: Optional[Context] = None
 ) -> Dict[str, Any]:
     """Certificación automatizada integral desde carpeta de visita técnica.
@@ -822,6 +859,8 @@ def certificar_desde_carpeta_visita(
         tipo_calefaccion: Sistema de calefacción comprobado.
         tipo_acs: Sistema de ACS comprobado.
         nombre_edificio: Denominación del inmueble.
+        incluir_sombras_reales: Inyecta sombras reales Catastro + MDT2 en el .cex si es True.
+        planta_observador: Planta del observador para las sombras.
         ctx: Contexto FastMCP para telemetría.
         
     Returns:
@@ -833,7 +872,9 @@ def certificar_desde_carpeta_visita(
         orientacion_principal=orientacion_principal,
         tipo_calefaccion=tipo_calefaccion,
         tipo_acs=tipo_acs,
-        nombre_edificio=nombre_edificio
+        nombre_edificio=nombre_edificio,
+        incluir_sombras_reales=incluir_sombras_reales,
+        planta_observador=planta_observador,
     )
     reportar_progreso_seguro(ctx, 100, 100, "Certificación desde carpeta completada.")
     return res
@@ -1202,6 +1243,205 @@ def calcular_demanda_acs_cte_he4(
     )
 
 
+DESC_SOMBRAS_CATASTRO_REAL = """Calcula el patrón de sombras real 360° de un edificio a partir de fuentes oficiales y gratuitas: Catastro INSPIRE WFS (BU.BuildingPart, huellas y plantas reales) y el Modelo Digital del Terreno MDT2 (2 m) del IDEG Xunta de Galicia. Devuelve polígonos cuadriláteros nativos CE3X, la matriz exacta de 48 sectores solares (0..100%) y opcionalmente una lámina PNG de Carta Solar CE3X auditable ante el registro autonómico.
+
+Cuándo usar:
+    Invoque esta herramienta cuando el técnico necesite calcular obstáculos remotos reales sin inventar datos (edificios colindantes + relieve topográfico) antes o durante la certificación energética. Para inyectar el patrón directamente en un archivo .cex use 'inyectar_sombras_reales_en_cex'.
+
+Comportamiento y efectos secundarios:
+    Consulta servicios públicos oficiales de Catastro e IDEG. Si se indica ruta_carta_solar_png escribe dicha imagen PNG en disco; no altera archivos .cex."""
+
+@mcp.tool(description=DESC_SOMBRAS_CATASTRO_REAL, annotations={"read_only_hint": True, "idempotent_hint": True})
+def calcular_patron_sombras_catastro_real(
+    referencia_catastral: Annotated[str, Field(description="Referencia Catastral oficial del inmueble (14 o 20 caracteres, ej. '8134709NJ4083S').")],
+    planta_observador: Annotated[int, Field(description="Planta del inmueble analizado (0=baja, 1=primera, 2=segunda...). Por defecto 1.", ge=0, le=50)] = 1,
+    altura_planta_m: Annotated[float, Field(description="Altura media de planta entre forjados en metros para extruir edificios vecinos. Por defecto 3.0 m.", gt=2.0, le=6.0)] = 3.0,
+    radio_m: Annotated[float, Field(description="Radio de búsqueda de edificios y relieve alrededor del inmueble en metros (50 a 250 m). Por defecto 150.0 m.", ge=50.0, le=250.0)] = 150.0,
+    nombre_patron: Annotated[Optional[str], Field(description="Nombre personalizado para el patrón de sombras en CE3X. Si es None se genera automáticamente.")] = None,
+    ruta_carta_solar_png: Annotated[Optional[str], Field(description="Ruta opcional de salida (.png) para guardar la lámina gráfica de Carta Solar CE3X.")] = None,
+    ctx: Optional[Context] = None,
+) -> Dict[str, Any]:
+    """Cálculo real de patrón de sombras CE3X (polígonos + matriz 48 sectores) desde Catastro INSPIRE + MDT2."""
+    reportar_progreso_seguro(ctx, 20, 100, f"Consultando Catastro INSPIRE y MDT2 para {referencia_catastral}...")
+    res = calcular_patron_sombras_real_desde_rc(
+        referencia_catastral=referencia_catastral,
+        planta_observador=planta_observador,
+        altura_planta_m=altura_planta_m,
+        radio_m=radio_m,
+        nombre_patron=nombre_patron,
+        ruta_carta_solar_png=ruta_carta_solar_png,
+    )
+    reportar_progreso_seguro(ctx, 100, 100, "Patrón de sombras real CE3X calculado con éxito.")
+    return res
+
+
+DESC_INYECTAR_SOMBRAS_CEX = """Calcula el patrón de sombras real desde Catastro INSPIRE (BU.BuildingPart) + MDT2 Galicia (o a partir de vértices medidos) e inyecta los polígonos cuadriláteros y la matriz exacta de 48 sectores solares directamente en los Objetos 10 y 11 de cualquier archivo de proyecto nativo .cex de CE3X v3.2.
+
+Cuándo usar:
+    Invoque esta herramienta cuando el técnico ya tenga un archivo .cex (creado en CE3X o por este MCP) y quiera incorporar el patrón de sombras real de los edificios vecinos y el terreno para seleccionarlo en CE3X sin introducir vértices a mano.
+
+Comportamiento y efectos secundarios:
+    Operación de escritura quirúrgica en disco (Write). Preserva intactos byte a byte los Objetos 1-9 y 12-15 del .cex, crea copia de seguridad .bak automática por defecto, y verifica la re-lectura pickle protocolo 0 / Latin-1 tras escribir."""
+
+@mcp.tool(description=DESC_INYECTAR_SOMBRAS_CEX, annotations={"read_only_hint": False, "destructive_hint": False})
+def inyectar_sombras_reales_en_cex(
+    ruta_cex_entrada: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 donde se inyectará el patrón de sombras.")],
+    referencia_catastral: Annotated[str, Field(description="Referencia Catastral oficial (14 o 20 caracteres) para descargar edificios vecinos y MDT2 real.")],
+    planta_observador: Annotated[int, Field(description="Planta del inmueble analizado (0=baja, 1=primera, 2=segunda...). Por defecto 1.", ge=0, le=50)] = 1,
+    altura_planta_m: Annotated[float, Field(description="Altura media entre forjados en metros para edificios vecinos. Por defecto 3.0 m.", gt=2.0, le=6.0)] = 3.0,
+    radio_m: Annotated[float, Field(description="Radio de entorno en metros (50 a 250 m). Por defecto 150.0 m.", ge=50.0, le=250.0)] = 150.0,
+    nombre_patron: Annotated[Optional[str], Field(description="Nombre con el que aparecerá el patrón en CE3X (ej. 'Entorno Real P2').")] = None,
+    ruta_cex_salida: Annotated[Optional[str], Field(description="Ruta opcional del nuevo archivo .cex. Si es None, actualiza ruta_cex_entrada creando copia .bak.")] = None,
+    guardar_carta_solar_png: Annotated[bool, Field(description="Si True, guarda la lámina PNG de Carta Solar CE3X junto al archivo .cex. Por defecto True.")] = True,
+    crear_backup: Annotated[bool, Field(description="Crea copia de seguridad .bak si se sobrescribe el archivo original. Por defecto True.")] = True,
+    ctx: Optional[Context] = None,
+) -> Dict[str, Any]:
+    """Calcula e inyecta un patrón de sombras real Catastro + MDT2 directamente en un archivo .cex nativo de CE3X v3.2."""
+    reportar_progreso_seguro(ctx, 20, 100, f"Calculando horizonte real Catastro + MDT2 para {referencia_catastral}...")
+    destino_cex = ruta_cex_salida or ruta_cex_entrada
+    ruta_png = None
+    if guardar_carta_solar_png:
+        base_dir = os.path.dirname(os.path.abspath(destino_cex))
+        rc14 = referencia_catastral.strip().upper()[:14]
+        ruta_png = os.path.join(base_dir, f"Carta_Solar_CE3X_{rc14}_P{planta_observador}.png")
+
+    calculo = calcular_patron_sombras_real_desde_rc(
+        referencia_catastral=referencia_catastral,
+        planta_observador=planta_observador,
+        altura_planta_m=altura_planta_m,
+        radio_m=radio_m,
+        nombre_patron=nombre_patron,
+        ruta_carta_solar_png=ruta_png,
+    )
+    reportar_progreso_seguro(ctx, 75, 100, "Inyectando patrón en Objetos 10 y 11 del archivo .cex (protocolo 0)...")
+    inyeccion = inyectar_patrones_sombra_en_cex(
+        ruta_cex_entrada=ruta_cex_entrada,
+        patrones_nuevos=[calculo["patron_ce3x"]],
+        ruta_cex_salida=ruta_cex_salida,
+        crear_backup=crear_backup,
+    )
+    reportar_progreso_seguro(ctx, 100, 100, "Patrón de sombras real inyectado y verificado en .cex.")
+    return {
+        "valido": True,
+        "inyeccion_cex": inyeccion,
+        "referencia_catastral": calculo["referencia_catastral"],
+        "direccion": calculo["direccion"],
+        "fuentes_utilizadas": calculo["fuentes_utilizadas"],
+        "num_edificios_vecinos": calculo["num_edificios_vecinos"],
+        "patron_inyectado": {
+            "nombre": calculo["patron_ce3x"]["nombre"],
+            "num_poligonos": calculo["patron_ce3x"]["num_poligonos"],
+            "sombra_media_48_pct": calculo["patron_ce3x"]["sombra_media_48_pct"],
+            "sombra_max_sector_pct": calculo["patron_ce3x"]["sombra_max_sector_pct"],
+            "es_canarias": calculo["patron_ce3x"]["es_canarias"],
+        },
+        "resumen_sectores": calculo["resumen_sectores"],
+        "carta_solar_png": calculo["carta_solar_png"],
+    }
+
+
+DESC_LEER_ENVOLVENTE_CEX = """Inspecciona y extrae la envolvente térmica completa (Objeto 4: cerramientos opacos, huecos y puentes térmicos) de cualquier archivo nativo .cex de CE3X v3.2 sin alterar el fichero.
+
+Cuándo usar:
+    Invoque esta herramienta para auditar qué fachadas, cubiertas, particiones horizontales, ventanas, puentes térmicos y patrones de sombra contiene actualmente un archivo .cex antes o después de editarlo.
+
+Comportamiento y efectos secundarios:
+    Operación de solo lectura (Read-Only). No modifica ningún archivo en disco."""
+
+@mcp.tool(description=DESC_LEER_ENVOLVENTE_CEX, annotations={"read_only_hint": True, "idempotent_hint": True})
+def leer_envolvente_cex(
+    ruta_cex: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 a inspeccionar.")]
+) -> Dict[str, Any]:
+    """Lee cerramientos opacos, huecos y puentes térmicos (OBJ 4) de un archivo .cex."""
+    return leer_envolvente_de_cex(ruta_cex)
+
+
+DESC_INYECTAR_ENVOLVENTE_CEX = """Serializa e inyecta una envolvente térmica real completa (cerramientos opacos, huecos/carpinterías y puentes térmicos) directamente en el Objeto 4 de cualquier archivo nativo .cex de CE3X v3.2 (Python 2.7 / pickle protocolo 0 / Latin-1).
+
+Cuándo usar:
+    Invoque esta herramienta cuando disponga de los cerramientos y huecos reales del inmueble (medidos en visita, plano PDF o modelo BIM) para sustituir la envolvente de ejemplo de la plantilla por la envolvente real en el archivo .cex antes de abrirlo en CE3X v3.2.
+
+Comportamiento y efectos secundarios:
+    Operación de escritura quirúrgica en disco (Write). Sustituye únicamente OBJ 4 (y limpia por defecto las medidas de mejora heredadas de plantilla en OBJ 6/OBJ 7[2] para evitar referencias a muros antiguos), crea copia de seguridad .bak automática y verifica la integridad de los 15 objetos pickle."""
+
+@mcp.tool(description=DESC_INYECTAR_ENVOLVENTE_CEX, annotations={"read_only_hint": False, "destructive_hint": False})
+def inyectar_envolvente_real_en_cex(
+    ruta_cex_entrada: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 donde se inyectará la envolvente real.")],
+    opacos: Annotated[List[Dict[str, Any]], Field(description="Lista de cerramientos opacos reales. Cada dict admite: nombre, tipo ('Fachada', 'Cubierta', 'SueloTerreno', 'SueloAire', 'ParticionVertical', 'ParticionHorizontalInferior', 'ParticionHorizontalSuperior'), orientacion ('Norte','Sur','Este','Oeste','NE','NO','SE','SO'), superficie_m2 o (longitud_m, altura_m), transmitancia_u (opcional), modo_obtencion ('Por defecto' o 'Conocidas'), patron_sombra ('Sin patrón' por defecto).")],
+    huecos: Annotated[Optional[List[Dict[str, Any]]], Field(description="Lista opcional de ventanas/huecos reales. Cada dict admite: nombre, cerramiento_asociado (nombre exacto del opaco padre), ancho_m, alto_m, multiplicador, porc_marco, tipo_vidrio ('Simple','Doble','Doble bajo emisivo'), tipo_marco ('Metálico sin RPT','Metálico con RPT','PVC','Madera'), u_vidrio, g_vidrio, u_marco, permeabilidad, retranqueo_m, patron_sombra ('Sin patrón' por defecto).")] = None,
+    puentes_termicos: Annotated[Optional[List[Dict[str, Any]]], Field(description="Lista opcional de puentes térmicos explícitos (tipo, cerramiento_asociado, longitud_m, psi_w_mk). Si es None y generar_pt_automaticos=True se generan según DA DB-HE/3.")] = None,
+    generar_pt_automaticos: Annotated[bool, Field(description="Genera automáticamente puentes térmicos coherentes según DA DB-HE/3 y año de construcción si no se pasan explícitos. Por defecto True.")] = True,
+    ano_construccion: Annotated[int, Field(description="Año de construcción del inmueble para valores U y psi por defecto según normativa histórica.", ge=1800, le=2050)] = 1982,
+    ruta_cex_salida: Annotated[Optional[str], Field(description="Ruta opcional del nuevo archivo .cex. Si es None actualiza ruta_cex_entrada creando copia .bak.")] = None,
+    limpiar_medidas_mejora_plantilla: Annotated[bool, Field(description="Si True (recomendado), limpia las medidas de mejora heredadas de plantilla (OBJ 6 y OBJ 7[2]) para evitar referencias huérfanas a cerramientos antiguos.")] = True,
+    crear_backup: Annotated[bool, Field(description="Crea copia de seguridad .bak si se sobrescribe el archivo original. Por defecto True.")] = True,
+    ctx: Optional[Context] = None,
+) -> Dict[str, Any]:
+    """Serializa e inyecta la envolvente térmica real (OBJ 4) en un archivo .cex nativo de CE3X v3.2."""
+    reportar_progreso_seguro(ctx, 30, 100, f"Serializando envolvente real ({len(opacos)} opacos, {len(huecos or [])} huecos) a pickle protocolo 0...")
+    res = inyectar_envolvente_en_cex(
+        ruta_cex_entrada=ruta_cex_entrada,
+        opacos=opacos,
+        huecos=huecos,
+        puentes_termicos=puentes_termicos,
+        generar_pt_automaticos=generar_pt_automaticos,
+        ano_construccion=ano_construccion,
+        ruta_cex_salida=ruta_cex_salida,
+        limpiar_medidas_mejora_plantilla=limpiar_medidas_mejora_plantilla,
+        crear_backup=crear_backup,
+    )
+    reportar_progreso_seguro(ctx, 100, 100, "Envolvente térmica real inyectada y verificada en .cex.")
+    return res
+
+
+DESC_LEER_INSTALACIONES_CEX = """Inspecciona y extrae las instalaciones térmicas completas (Objeto 5: ACS, Calefacción, Refrigeración y equipos mixtos) de cualquier archivo nativo .cex de CE3X v3.2, detectando si persisten las calderas heredadas de plantilla (92 % + 8 %).
+
+Cuándo usar:
+    Invoque esta herramienta para auditar qué generadores térmicos, combustibles, rendimientos y coberturas contiene un archivo .cex antes o después de inyectar las instalaciones reales.
+
+Comportamiento y efectos secundarios:
+    Operación de solo lectura (Read-Only). No modifica archivos en disco."""
+
+@mcp.tool(description=DESC_LEER_INSTALACIONES_CEX, annotations={"read_only_hint": True, "idempotent_hint": True})
+def leer_instalaciones_cex(
+    ruta_cex: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 a inspeccionar.")]
+) -> Dict[str, Any]:
+    """Lee las instalaciones térmicas (OBJ 5) de un archivo .cex nativo."""
+    return leer_instalaciones_de_cex(ruta_cex)
+
+
+DESC_INYECTAR_INSTALACIONES_CEX = """Serializa e inyecta las instalaciones térmicas reales del inmueble (Objeto 5: ACS, Calefacción, Refrigeración, calderas mixtas o aerotermia/bomba de calor) directamente en cualquier archivo nativo .cex de CE3X v3.2, eliminando definitivamente las calderas heredadas de plantilla (92 % + 8 %).
+
+Cuándo usar:
+    Invoque esta herramienta tras conocer los equipos reales de la visita (caldera condensación/estándar/gasóleo/biomasa, termo eléctrico, radiadores, splits o aerotermia) para sustituir el Objeto 5 del .cex y evitar desajustes de cobertura en CE3X.
+
+Comportamiento y efectos secundarios:
+    Operación de escritura quirúrgica en disco (Write). Sustituye OBJ 5 (autodetectando la superficie útil desde OBJ 3 si no se pasa), limpia medidas de mejora heredadas de plantilla en OBJ 6/OBJ 7[2], crea copia de seguridad .bak automática y verifica los 15 objetos pickle."""
+
+@mcp.tool(description=DESC_INYECTAR_INSTALACIONES_CEX, annotations={"read_only_hint": False, "destructive_hint": False})
+def inyectar_instalaciones_reales_en_cex(
+    ruta_cex_entrada: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 donde se inyectarán las instalaciones reales.")],
+    instalaciones: Annotated[List[Dict[str, Any]], Field(description="Lista de equipos térmicos reales. Cada dict admite: nombre, tipo_servicio ('ACS', 'Calefaccion', 'Refrigeracion', 'MixtoCalACS', 'MixtoCalRef', 'MixtoCalRefACS'), tecnologia ('Caldera Condensación', 'Caldera Estándar', 'Caldera Baja Temperatura', 'Efecto Joule', 'Bomba de Calor'/'Aerotermia', 'Maquina frigorífica'), vector_energetico ('Gas Natural', 'Electricidad', 'Gasóleo-C', 'GLP', 'Biomasa densificada (pelets)', 'Biomasa no densificada'), rendimiento_estacional (ratio/SCOP ej. 0.95 o 3.4, o % ej. 95 o 340), rendimiento_acs (opcional), rendimiento_refrigeracion (opcional), cobertura_pct (0-100, defecto 100), tiene_acumulador (bool), volumen_acumulador_l (litros).")],
+    superficie_util_m2: Annotated[Optional[float], Field(description="Superficie útil habitable en m². Si es None se lee automáticamente del Objeto 3 (Datos Generales) del .cex.", gt=0.0)] = None,
+    ruta_cex_salida: Annotated[Optional[str], Field(description="Ruta opcional del nuevo archivo .cex. Si es None actualiza ruta_cex_entrada creando copia .bak.")] = None,
+    limpiar_medidas_mejora_plantilla: Annotated[bool, Field(description="Si True (recomendado), limpia las medidas de mejora heredadas de plantilla (OBJ 6 y OBJ 7[2]).")] = True,
+    crear_backup: Annotated[bool, Field(description="Crea copia de seguridad .bak si se sobrescribe el archivo original. Por defecto True.")] = True,
+    ctx: Optional[Context] = None,
+) -> Dict[str, Any]:
+    """Serializa e inyecta las instalaciones térmicas reales (OBJ 5) en un archivo .cex nativo de CE3X v3.2."""
+    reportar_progreso_seguro(ctx, 30, 100, f"Serializando {len(instalaciones)} equipo(s) térmico(s) a pickle protocolo 0...")
+    res = inyectar_instalaciones_en_cex(
+        ruta_cex_entrada=ruta_cex_entrada,
+        instalaciones=instalaciones,
+        superficie_util_m2=superficie_util_m2,
+        ruta_cex_salida=ruta_cex_salida,
+        limpiar_medidas_mejora_plantilla=limpiar_medidas_mejora_plantilla,
+        crear_backup=crear_backup,
+    )
+    reportar_progreso_seguro(ctx, 100, 100, "Instalaciones térmicas reales inyectadas y verificadas en .cex.")
+    return res
+
+
 DESC_GESTION_CACHE = """Gestiona el subsistema de caché persistente SQLite local (~/.ce3x_mcp/cache.db) para consultas a Catastro (TTL 30 días) y radiación solar satelital PVGIS (TTL 90 días).
 
 Cuándo usar:
@@ -1289,7 +1529,8 @@ def obtener_u_valores_historicos() -> str:
 @mcp.resource("ce3x://plantillas/toma_datos_campo")
 def obtener_plantilla_toma_datos() -> str:
     """Plantilla de toma de datos optimizada para que el técnico o usuario recopile datos del inmueble en visita."""
-    doc_path = r"C:\Users\Jose\OneDrive\GITHUB\CE3X-MCP-Server\docs\PLANTILLA_TOMA_DATOS_CEE.md"
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    doc_path = os.path.join(repo_root, "docs", "PLANTILLA_TOMA_DATOS_CEE.md")
     try:
         with open(doc_path, "r", encoding="utf-8") as f:
             return f.read()

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ce3x-mcp-server"
-version = "1.5.2"
+version = "1.7.0"
 description = "Servidor MCP Oficial para Certificación de Eficiencia Energética de Edificios (CE3X / CTE DB-HE / RD 390/2021)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -41,7 +41,9 @@ dependencies = [
     "requests>=2.31.0",
     "pymupdf>=1.24.0",
     "shapely>=2.0.0",
-    "rich>=13.7.0"
+    "rich>=13.7.0",
+    "pillow>=10.0.0",
+    "numpy>=1.26.0"
 ]
 
 [project.optional-dependencies]

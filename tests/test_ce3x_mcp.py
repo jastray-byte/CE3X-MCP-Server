@@ -464,9 +464,276 @@ def test_cache_and_progress():
         
     print("[PASS] test_cache_and_progress (Caché persistente SQLite, TTL, purga, estadísticas y Context FastMCP)")
 
+def test_shadow_engine_and_cex_injection():
+    from ce3x_mcp.services.shadow_engine import (
+        calcular_matriz_48_sectores_ce3x,
+        construir_poligonos_ce3x,
+    )
+    from ce3x_mcp.services.cex_codec import (
+        CANONICAL_TEMPLATE_PATH,
+        leer_patrones_sombra_de_cex,
+        inyectar_patrones_sombra_en_cex,
+        serialize_obj10_ce3x,
+        serialize_obj11_ce3x,
+        _localizar_spans_sombras_en_cex,
+    )
+    import shutil
+
+    # 1. Validación contra los dos patrones reales de la plantilla oficial CE3X v3.2
+    m_oeste = calcular_matriz_48_sectores_ce3x([[-9.0, 42.0, 10.0, 40.0, 10.0, 0.0, -9.0, 0.0]], es_canarias=False)
+    assert len(m_oeste) == 48
+    assert abs(m_oeste[0] - 53) <= 3
+    assert abs(m_oeste[1] - 61) <= 3
+    assert abs(m_oeste[10] - 12) <= 3
+    assert abs(m_oeste[11] - 9) <= 3
+    assert sum(m_oeste[12:]) == 0
+
+    m_sur = calcular_matriz_48_sectores_ce3x([
+        [-16.0, 34.0, -99.0, 79.0, -99.0, 0.0, -16.0, 0.0],
+        [-16.0, 34.0, -1.0, 33.0, -1.0, 0.0, -16.0, 0.0],
+    ], es_canarias=False)
+    assert len(m_sur) == 48
+    assert abs(m_sur[0] - 57) <= 5
+    assert m_sur[4] == 100
+    assert m_sur[14] == 100
+    assert all(m_sur[i] == 0 for i in range(1, 48, 2))  # Todos los sectores tarde (Oeste) a 0
+
+    # 2. Validación byte a byte del serializador pickle protocolo 0 contra plantilla_coruna.cex
+    with open(CANONICAL_TEMPLATE_PATH, "rb") as f:
+        raw_tpl = f.read()
+    s10, e10, s11, e11 = _localizar_spans_sombras_en_cex(raw_tpl)
+    orig_data = leer_patrones_sombra_de_cex(CANONICAL_TEMPLATE_PATH)
+    assert serialize_obj10_ce3x(orig_data["patrones"]) == raw_tpl[s10:e10]
+    assert serialize_obj11_ce3x(orig_data["nombres_desplegable"]) == raw_tpl[s11:e11]
+
+    # 3. Inyección quirúrgica en un .cex temporal y verificación de integridad completa
+    verts = [(-90, 22.0), (-45, 35.0), (0, 28.0), (45, 18.0), (90, 10.0)]
+    polys = construir_poligonos_ce3x(verts)
+    assert len(polys) == 4
+    mat48 = calcular_matriz_48_sectores_ce3x(polys, es_canarias=False)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cex_copy = os.path.join(tmp_dir, "test_sombras.cex")
+        shutil.copy2(CANONICAL_TEMPLATE_PATH, cex_copy)
+
+        res = inyectar_patrones_sombra_en_cex(
+            ruta_cex_entrada=cex_copy,
+            patrones_nuevos=[{
+                "nombre": "Entorno Real Test",
+                "poligonos": polys,
+                "matriz_48_sectores": mat48,
+                "es_canarias": False,
+            }],
+            crear_backup=True,
+        )
+        assert res["valido"] is True
+        assert res["verificacion_pickle_p0_latin1"] == "OK"
+        assert "Entorno Real Test" in res["desplegable_ce3x"]
+        assert res["desplegable_ce3x"][0] == "Sin patrón"
+        assert os.path.exists(cex_copy + ".bak")
+
+        # Verificar que OBJ 1-9 y OBJ 12-15 no han cambiado ni un solo byte
+        with open(cex_copy, "rb") as f:
+            raw_new = f.read()
+        ns10, ne10, ns11, ne11 = _localizar_spans_sombras_en_cex(raw_new)
+        assert raw_new[:ns10] == raw_tpl[:s10]
+        assert raw_new[ne11:] == raw_tpl[e11:]
+
+        # Verificar re-inyección idempotente (no duplica el nombre)
+        res2 = inyectar_patrones_sombra_en_cex(
+            ruta_cex_entrada=cex_copy,
+            patrones_nuevos=[{
+                "nombre": "Entorno Real Test",
+                "poligonos": polys,
+                "matriz_48_sectores": mat48,
+                "es_canarias": False,
+            }],
+            crear_backup=False,
+        )
+        assert res2["desplegable_ce3x"].count("Entorno Real Test") == 1
+
+    print("[PASS] test_shadow_engine_and_cex_injection (matriz 48 sectores, pickle p0 byte-a-byte e inyección .cex)")
+
+
+def test_envelope_codec_and_cex_injection():
+    from ce3x_mcp.services.cex_codec import (
+        CANONICAL_TEMPLATE_PATH,
+        inyectar_envolvente_en_cex,
+        leer_envolvente_de_cex,
+        inyectar_patrones_sombra_en_cex,
+    )
+    from ce3x_mcp.services.shadow_engine import calcular_matriz_48_sectores_ce3x
+    from ce3x_mcp.server import obtener_plantilla_toma_datos
+    import shutil
+
+    # 1. Verificar que el recurso toma_datos_campo ya no depende de ruta hardcodeada
+    tpl_txt = obtener_plantilla_toma_datos()
+    assert tpl_txt != "Plantilla no disponible." and len(tpl_txt) > 100
+
+    # 2. Probar inyección completa de los 7 tipos de cerramientos + huecos + PT + limpieza OBJ 6
+    opacos_reales = [
+        {"nombre": "Fachada Principal Sur", "tipo": "Fachada", "orientacion": "Sur", "longitud_m": 8.5, "altura_m": 2.6, "transmitancia_u": 0.65, "modo_obtencion": "Conocidas", "patron_sombra": "Entorno Real Test"},
+        {"nombre": "Fachada Posterior Norte", "tipo": "Fachada", "orientacion": "Norte", "superficie_m2": 22.1, "modo_obtencion": "Por defecto", "patron_sombra": "Patron Inexistente"},
+        {"nombre": "Cubierta Plana", "tipo": "Cubierta", "superficie_m2": 85.0, "transmitancia_u": 0.42, "modo_obtencion": "Conocidas"},
+        {"nombre": "Suelo Solera", "tipo": "SueloTerreno", "superficie_m2": 85.0},
+        {"nombre": "Suelo Voladizo", "tipo": "SueloAire", "superficie_m2": 6.5, "transmitancia_u": 0.55},
+        {"nombre": "Tabique Escalera", "tipo": "ParticionVertical", "superficie_m2": 14.2, "transmitancia_u": 1.25},
+        {"nombre": "Forjado sobre Local", "tipo": "ParticionHorizontalInferior", "superficie_m2": 85.0, "transmitancia_u": 1.15},
+        {"nombre": "Techo Bajo Cubierta", "tipo": "ParticionHorizontalSuperior", "superficie_m2": 85.0, "transmitancia_u": 1.05},
+    ]
+    huecos_reales = [
+        {"nombre": "V1 Salón Sur", "cerramiento_asociado": "Fachada Principal Sur", "ancho_m": 2.10, "alto_m": 2.15, "multiplicador": 1, "tipo_vidrio": "Doble bajo emisivo", "tipo_marco": "PVC", "porc_marco": 20, "permeabilidad": 27, "patron_sombra": "Entorno Real Test"},
+        {"nombre": "V2 Dormitorios Norte", "cerramiento_asociado": "Fachada Posterior Norte", "ancho_m": 1.20, "alto_m": 1.35, "multiplicador": 2, "tipo_vidrio": "Doble", "tipo_marco": "Metálico con RPT", "porc_marco": 25, "retranqueo_m": 0.15},
+    ]
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cex_copy = os.path.join(tmp_dir, "envolvente_real.cex")
+        shutil.copy2(CANONICAL_TEMPLATE_PATH, cex_copy)
+        orig_size = os.path.getsize(cex_copy)
+
+        # Inyectar primero un patrón de sombra real para comprobar enlace en OBJ 4
+        polys = [[-45.0, 28.0, 45.0, 22.0, 45.0, 0.0, -45.0, 0.0]]
+        mat48 = calcular_matriz_48_sectores_ce3x(polys, es_canarias=False)
+        inyectar_patrones_sombra_en_cex(
+            ruta_cex_entrada=cex_copy,
+            patrones_nuevos=[{"nombre": "Entorno Real Test", "poligonos": polys, "matriz_48_sectores": mat48, "es_canarias": False}],
+            crear_backup=False,
+        )
+
+        # Inyectar envolvente real + limpiar medidas de mejora heredadas
+        res = inyectar_envolvente_en_cex(
+            ruta_cex_entrada=cex_copy,
+            opacos=opacos_reales,
+            huecos=huecos_reales,
+            generar_pt_automaticos=True,
+            ano_construccion=1988,
+            limpiar_medidas_mejora_plantilla=True,
+            crear_backup=True,
+        )
+        assert res["valido"] is True
+        assert res["verificacion_pickle_p0_latin1"] == "OK"
+        assert res["objetos_pickle_verificados"] == 15
+        assert res["medidas_mejora_plantilla_limpiadas"] is True
+        assert res["tamano_bytes"] < orig_size // 5  # Sin 1.5 MB de MM fantasma
+        assert os.path.exists(cex_copy + ".bak")
+        # Debe advertir que 'Patron Inexistente' pasó a 'Sin patrón'
+        assert any("Patron Inexistente" in av for av in res["resumen_envolvente"]["avisos"])
+
+        # Re-leer OBJ 4 y verificar exactitud
+        lec = leer_envolvente_de_cex(cex_copy)
+        assert lec["num_cerramientos_opacos"] == 8
+        assert lec["num_huecos"] == 2
+        assert lec["num_puentes_termicos"] >= 6
+        assert lec["opacos"][0]["nombre"] == "Fachada Principal Sur"
+        assert lec["opacos"][0]["patron_sombra"] == "Entorno Real Test"
+        assert lec["opacos"][1]["patron_sombra"] == "Sin patrón"
+        assert lec["huecos"][0]["nombre"] == "V1 Salón Sur"
+        assert lec["huecos"][0]["tipo_marco"] == "PVC"
+        assert lec["huecos"][0]["patron_sombra"] == "Entorno Real Test"
+        assert lec["huecos"][1]["tipo_marco"] == "Metálico con RPT"
+
+    print("[PASS] test_envelope_codec_and_cex_injection (7 tipos opacos, HuecoEstimadas p0, PT, limpieza OBJ 6 y lectura OBJ 4)")
+
+
+def test_installations_codec_and_cex_injection():
+    from ce3x_mcp.services.cex_codec import (
+        CANONICAL_TEMPLATE_PATH,
+        leer_instalaciones_de_cex,
+        inyectar_instalaciones_en_cex,
+    )
+    import pytest
+    import shutil
+
+    # 1. Confirmar detección de caldera fantasma heredada (92% + 8%) en la plantilla base
+    lec_tpl = leer_instalaciones_de_cex(CANONICAL_TEMPLATE_PATH)
+    assert lec_tpl["tiene_caldera_heredada_plantilla"] is True
+    assert lec_tpl["num_equipos_termicos"] == 2
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cex_copy = os.path.join(tmp_dir, "instalaciones_reales.cex")
+        shutil.copy2(CANONICAL_TEMPLATE_PATH, cex_copy)
+
+        # 2. Escenario A: Caldera mural condensación gas natural 100% (OBJ 5[4] mixto2)
+        res_a = inyectar_instalaciones_en_cex(
+            ruta_cex_entrada=cex_copy,
+            instalaciones=[{
+                "nombre": "Caldera mural condensación Gas Natural",
+                "tipo_servicio": "MixtoCalACS",
+                "tecnologia": "Caldera Condensación",
+                "vector_energetico": "Gas Natural",
+                "rendimiento_estacional": 0.95,
+                "cobertura_pct": 100.0,
+            }],
+            crear_backup=True,
+        )
+        assert res_a["valido"] is True
+        assert res_a["objetos_pickle_verificados"] == 15
+        assert res_a["superficie_util_aplicada_m2"] == 150.0  # Autodetectada de OBJ 3!
+        assert res_a["verificacion_lectura"]["tiene_caldera_heredada_plantilla"] is False
+        assert res_a["verificacion_lectura"]["num_equipos_termicos"] == 1
+        assert os.path.exists(cex_copy + ".bak")
+
+        # 3. Escenario B: Aerotermia Calefacción + Refrigeración + ACS (desdoblada en OBJ 5[0,1,2])
+        res_b = inyectar_instalaciones_en_cex(
+            ruta_cex_entrada=cex_copy,
+            instalaciones=[{
+                "nombre": "Aerotermia Daikin Altherma 8 kW",
+                "tipo_servicio": "MixtoCalRefACS",
+                "tecnologia": "Aerotermia",
+                "vector_energetico": "Electricidad",
+                "rendimiento_estacional": 3.5,
+                "rendimiento_acs": 2.8,
+                "rendimiento_refrigeracion": 4.2,
+                "cobertura_pct": 100.0,
+                "volumen_acumulador_l": 180,
+            }],
+            superficie_util_m2=95.0,
+            crear_backup=False,
+        )
+        assert res_b["valido"] is True
+        assert res_b["resumen_instalaciones"]["num_equipos_acs"] == 1
+        assert res_b["resumen_instalaciones"]["num_equipos_calefaccion"] == 1
+        assert res_b["resumen_instalaciones"]["num_equipos_refrigeracion"] == 1
+        lec_b = leer_instalaciones_de_cex(cex_copy)
+        assert lec_b["num_equipos_termicos"] == 3
+        assert lec_b["equipos"][0]["rendimientos_pct"]["acs"] == 280.0
+        assert lec_b["equipos"][1]["rendimientos_pct"]["calefaccion"] == 350.0
+        assert lec_b["equipos"][2]["rendimientos_pct"]["refrigeracion"] == 420.0
+
+        # 4. Escenario C: Termo eléctrico 80L + Caldera Biomasa Pellets (grafía exacta CE3X)
+        res_c = inyectar_instalaciones_en_cex(
+            ruta_cex_entrada=cex_copy,
+            instalaciones=[
+                {"nombre": "Termo Eléctrico 80L", "tipo_servicio": "ACS", "tecnologia": "Efecto Joule", "vector_energetico": "Electricidad", "rendimiento_estacional": 1.0, "volumen_acumulador_l": 80},
+                {"nombre": "Caldera Pellets", "tipo_servicio": "Calefaccion", "tecnologia": "Caldera Estándar", "vector_energetico": "BiomasaPellet", "rendimiento_estacional": 0.88},
+            ],
+            superficie_util_m2=95.0,
+            crear_backup=False,
+        )
+        assert res_c["valido"] is True
+        lec_c = leer_instalaciones_de_cex(cex_copy)
+        assert lec_c["equipos"][1]["combustible"] == "Biomasa densificada (pelets)"
+
+        # 5. Escenario D: Protección contra cobertura > 100%
+        with pytest.raises(ValueError):
+            inyectar_instalaciones_en_cex(
+                ruta_cex_entrada=cex_copy,
+                instalaciones=[
+                    {"nombre": "Eq 1", "tipo_servicio": "Calefaccion", "tecnologia": "Efecto Joule", "cobertura_pct": 70.0},
+                    {"nombre": "Eq 2", "tipo_servicio": "Calefaccion", "tecnologia": "Efecto Joule", "cobertura_pct": 50.0},
+                ],
+                crear_backup=False,
+            )
+
+    print("[PASS] test_installations_codec_and_cex_injection (mixto2, aerotermia 3 servicios, pellets, autodetección m2 y guard >100%)")
+
+
 if __name__ == "__main__":
     import sys, traceback
     tests = [
+        ("test_installations_codec_and_cex_injection", test_installations_codec_and_cex_injection),
+        ("test_envelope_codec_and_cex_injection", test_envelope_codec_and_cex_injection),
+        ("test_shadow_engine_and_cex_injection", test_shadow_engine_and_cex_injection),
         ("test_cache_and_progress", test_cache_and_progress),
         ("test_ce3x_verifier_and_rigor", test_ce3x_verifier_and_rigor),
         ("test_libraries", test_libraries),
