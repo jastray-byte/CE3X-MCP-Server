@@ -21,6 +21,12 @@ from ce3x_mcp.services.envelope_codec import (
 from ce3x_mcp.services.installations_codec import (
     construir_obj5_instalaciones_ce3x,
 )
+from ce3x_mcp.services.project_header_codec import (
+    construir_obj2_datos_administrativos,
+    construir_obj3_datos_generales,
+    descargar_plano_situacion_pnoa_b64,
+    imagen_archivo_a_b64_ce3x,
+)
 from ce3x_mcp.services.technician_profile import obtener_perfil_tecnico
 
 PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -186,6 +192,33 @@ def leer_fichero_cex(ruta_archivo: str) -> list[Any]:
             break
     return objetos
 
+def _reescalar_obj5_plantilla(chunk_obj5_lf: bytes, superficie_util: float) -> bytes:
+    """Sincroniza de forma gramatical las superficies (92 % / 8 %) de las calderas de plantilla en OBJ 5."""
+    try:
+        obj5 = pickle.loads(chunk_obj5_lf, encoding="latin1")  # nosec B301
+    except Exception:
+        return chunk_obj5_lf
+    if not isinstance(obj5, list):
+        return chunk_obj5_lf
+    sup1 = round(float(superficie_util) * 0.92, 2)
+    sup2 = round(float(superficie_util) - sup1, 2)
+    sup1_str = f"{sup1:.2f}".rstrip("0").rstrip(".")
+    sup2_str = f"{sup2:.2f}".rstrip("0").rstrip(".")
+    for blk in obj5[:6]:
+        if not isinstance(blk, list):
+            continue
+        for eq in blk:
+            if not (isinstance(eq, list) and len(eq) > 5 and isinstance(eq[5], list)):
+                continue
+            for pair in eq[5]:
+                if isinstance(pair, list) and len(pair) >= 2:
+                    if str(pair[0]).strip() in ("138.0", "138"):
+                        pair[0] = sup1_str
+                    elif str(pair[0]).strip() in ("12.0", "12"):
+                        pair[0] = sup2_str
+    return dumps_ce3x_p0(obj5, crlf=False)
+
+
 def guardar_fichero_cex_completo(
     ruta_salida: str,
     nombre_edificio: str,
@@ -200,6 +233,7 @@ def guardar_fichero_cex_completo(
     referencia_catastral: str = "",
     nombre_tecnico: str | None = None,
     nif_tecnico: str | None = None,
+    cif_empresa: str | None = None,
     titulacion: str | None = None,
     colegio_profesional: str | None = None,
     numero_colegiado: str | None = None,
@@ -212,8 +246,29 @@ def guardar_fichero_cex_completo(
     razon_social: str | None = None,
     nombre_cliente: str | None = None,
     nif_cliente: str | None = None,
+    direccion_cliente: str | None = None,
+    municipio_cliente: str | None = None,
+    provincia_cliente: str | None = None,
+    codigo_postal_cliente: str | None = None,
+    telefono_cliente: str | None = None,
+    email_cliente: str | None = None,
     tipo_edificio: str = "Vivienda dentro de un bloque",
     tipologia: str | None = None,
+    numero_plantas_habitables: int = 1,
+    plantas_sobre_rasante: int = 1,
+    plantas_bajo_rasante: int = 0,
+    numero_viviendas: int = 1,
+    demanda_acs_l_dia: float | None = None,
+    masa_particiones: str = "Media",
+    ventilacion_ren_h: float = 0.63,
+    ensayo_estanqueidad: bool = False,
+    n50_ren_h: float | None = None,
+    superficie_calculo_cte: float | None = None,
+    ruta_imagen_edificio: str | None = None,
+    ruta_plano_situacion: str | None = None,
+    generar_plano_pnoa: bool = True,
+    normativa_forzada: str | None = None,
+    uso_edificio: str | None = None,
     patrones_sombra: list[dict[str, Any]] | None = None,
     opacos: Sequence[dict[str, Any]] | None = None,
     huecos: Sequence[dict[str, Any]] | None = None,
@@ -223,169 +278,116 @@ def guardar_fichero_cex_completo(
     **kwargs
 ) -> str:
     """
-    Genera un archivo de proyecto .cex 100% compatible con CE3X v3.2.
-    Utiliza mutación in-place línea por línea exclusivamente sobre los objetos 1 y 2
-    (Datos Administrativos y Generales), preservando la integridad intacta de los objetos
-    3 a 15 (matrices de cálculo, librerías de materiales y simulación de Medidas de Mejora).
+    Genera un archivo de proyecto .cex 100 % compatible con CE3X v3.2 mediante serialización
+    gramatical completa de OBJ 2 (Datos Administrativos) y OBJ 3 (Datos Generales) en pickle
+    protocolo 0 Latin-1, sin mutaciones frágiles por índice de línea y sin heredar datos ni
+    imágenes de Pamplona de la plantilla base.
     """
     template_path = CANONICAL_TEMPLATE_PATH if os.path.exists(CANONICAL_TEMPLATE_PATH) else FALLBACK_TEMPLATE_PATH
     if not os.path.exists(template_path):
         raise FileNotFoundError(f"Plantilla base CE3X no encontrada en {template_path}")
-        
-    with open(template_path, "rb") as f:
-        data = f.read()
 
-    lines = data.split(b"\r\n")
+    with open(template_path, "rb") as f:
+        raw_template = f.read()
+
+    chunks, usa_crlf = localizar_objetos_top_level_cex(raw_template)
 
     # Cargar perfil de técnico persistente
     perfil = obtener_perfil_tecnico()
     tec_nom = (nombre_tecnico or perfil.get("nombre_tecnico", "Técnico Certificador Colegiado")).strip()
     tec_nif = (nif_tecnico or perfil.get("nif_tecnico", "00000000T")).strip()
-    tec_tit = (titulacion or perfil.get("titulacion", "Arquitecto Técnico")).strip()
-    tec_col = (colegio_profesional or perfil.get("colegio_profesional", "Colegio Oficial correspondiente")).strip()
-    tec_num = str(numero_colegiado or perfil.get("numero_colegiado", "")).strip()
-    if tec_num and tec_col and tec_num not in tec_col:
-        tec_col = f"{tec_col} (Col. {tec_num})"
+    tec_cif = (cif_empresa or perfil.get("cif_empresa") or tec_nif).strip()
+    tec_tit = (titulacion or perfil.get("titulacion", "Arquitectura técnica o aparejadores")).strip()
     tec_dir = (domicilio_tecnico or perfil.get("domicilio", "Domicilio Profesional")).strip()
     tec_mun = (municipio_tecnico or perfil.get("municipio", municipio)).strip()
-    tec_prov = normalizar_provincia_ce3x(provincia_tecnico or perfil.get("provincia", provincia)).strip()
+    tec_prov = (provincia_tecnico or perfil.get("provincia", provincia)).strip()
     tec_cp = (codigo_postal_tecnico or perfil.get("codigo_postal", codigo_postal)).strip()
     tec_tel = (telefono_tecnico or perfil.get("telefono", "981000000")).strip()
     tec_email = (email_tecnico or perfil.get("email", "tecnico@certificador.es")).strip()
     tec_empresa = (razon_social or perfil.get("razon_social", tec_nom)).strip()
-    cli_nom = nombre_cliente or tec_nom
-    cli_nif = nif_cliente or "00000000Z"
 
-    prov_norm = normalizar_provincia_ce3x(provincia)
-    mun_norm = municipio.strip()
-    zc_norm = zona_climatica.strip().upper()
-    rc_clean = referencia_catastral.strip()
+    cli_nom = (nombre_cliente or "").strip()
+    grado_prot = kwargs.get("grado_proteccion", "Ninguna")
 
-    # Normalización del tipo de edificio para CE3X
-    # Controles Choice de CE3X admiten: 'Vivienda Individual', 'Bloque de Viviendas', 'Unifamiliar', 'Edificio Terciario'
-    tipo_norm = "Vivienda Individual"
-    if tipo_edificio:
-        t_low = tipo_edificio.lower()
-        if "bloque" in t_low and "vivienda dentro" not in t_low:
-            tipo_norm = "Bloque de Viviendas"
-        elif "unifamiliar" in t_low:
-            tipo_norm = "Unifamiliar"
-        elif "terciario" in t_low:
-            tipo_norm = "Edificio Terciario"
-        else:
-            tipo_norm = "Vivienda Individual"
+    # Imágenes embebidas reales (OBJ 3[17] edificio y OBJ 3[18] plano situación)
+    img_edif_b64: str | None = None
+    if ruta_imagen_edificio and os.path.exists(ruta_imagen_edificio):
+        img_edif_b64 = imagen_archivo_a_b64_ce3x(ruta_imagen_edificio)
 
-    # Normativa por año de construcción oficial de CE3X
-    # Claves internas de CE3X: 'Anterior' (<1980), 'NBE-CT-79' (1980-1998),
-    # 'NBE-CT-79_aPartir1998' (1998-2007), 'CTE 2006' (2007-2013), 'CTE 2013' (>=2014)
-    if ano_construccion < 1980:
-        norm_str = "Anterior"
-    elif ano_construccion < 1998:
-        norm_str = "NBE-CT-79"
-    elif ano_construccion < 2007:
-        norm_str = "NBE-CT-79_aPartir1998"
-    elif ano_construccion < 2014:
-        norm_str = "CTE 2006"
-    else:
-        norm_str = "CTE 2013"
+    plano_sit_b64: str | None = None
+    if ruta_plano_situacion and os.path.exists(ruta_plano_situacion):
+        plano_sit_b64 = imagen_archivo_a_b64_ce3x(ruta_plano_situacion, alto_px=134, ancho_max_px=240)
+    elif generar_plano_pnoa and referencia_catastral and len(referencia_catastral.strip()) >= 14:
+        plano_sit_b64 = descargar_plano_situacion_pnoa_b64(referencia_catastral.strip())
 
-    # Conversión estricta a Latin-1 requerida por Python 2.7 / Cython de CE3X
-    def to_lat(s: str) -> bytes:
-        return str(s).encode("latin1", errors="replace")
+    # Construir y serializar OBJ 2 (Datos Administrativos, 29 elementos)
+    obj2 = construir_obj2_datos_administrativos(
+        nombre_edificio=nombre_edificio,
+        direccion=direccion,
+        municipio=municipio,
+        provincia=provincia,
+        codigo_postal=codigo_postal,
+        referencia_catastral=referencia_catastral,
+        nombre_tecnico=tec_nom,
+        nif_tecnico=tec_nif,
+        cif_empresa=tec_cif,
+        titulacion=tec_tit,
+        domicilio_tecnico=tec_dir,
+        municipio_tecnico=tec_mun,
+        provincia_tecnico=tec_prov,
+        codigo_postal_tecnico=tec_cp,
+        telefono_tecnico=tec_tel,
+        email_tecnico=tec_email,
+        razon_social=tec_empresa,
+        nombre_cliente=cli_nom,
+        direccion_cliente=direccion_cliente,
+        municipio_cliente=municipio_cliente,
+        provincia_cliente=provincia_cliente,
+        codigo_postal_cliente=codigo_postal_cliente,
+        telefono_cliente=telefono_cliente,
+        email_cliente=email_cliente,
+        grado_proteccion=grado_prot,
+        uso_edificio=uso_edificio,
+        tipo_edificio=tipo_edificio,
+        normalizar_provincia_fn=normalizar_provincia_ce3x,
+        normalizar_localidad_fn=normalizar_localidad_ce3x,
+    )
 
-    # Mutación quirúrgica en Objeto 1 (Datos Administrativos, índices 0-59)
-    if len(lines) > 75:
-        # Edificio
-        lines[3] = b"V" + to_lat(nombre_edificio)
-        lines[5] = b"aV" + to_lat(direccion)
-        lines[7] = b"aV" + to_lat(prov_norm)
-        # lines[9] es ag3 (memo a provincia si municipio == provincia)
-        if prov_norm.lower() == mun_norm.lower():
-            lines[9] = b"ag3"
-        else:
-            lines[9] = b"aV" + to_lat(mun_norm)
+    # Construir y serializar OBJ 3 (Datos Generales, 26 elementos)
+    obj3 = construir_obj3_datos_generales(
+        ano_construccion=ano_construccion,
+        tipo_edificio=tipo_edificio,
+        provincia=provincia,
+        municipio=municipio,
+        zona_climatica=zona_climatica,
+        superficie_util=superficie_util,
+        altura_libre=altura_libre,
+        numero_plantas_habitables=numero_plantas_habitables,
+        plantas_sobre_rasante=plantas_sobre_rasante,
+        plantas_bajo_rasante=plantas_bajo_rasante,
+        numero_viviendas=numero_viviendas,
+        demanda_acs_l_dia=demanda_acs_l_dia,
+        masa_particiones=masa_particiones,
+        ventilacion_ren_h=ventilacion_ren_h,
+        ensayo_estanqueidad=ensayo_estanqueidad,
+        n50_ren_h=n50_ren_h,
+        superficie_calculo_cte=superficie_calculo_cte,
+        imagen_edificio_b64=img_edif_b64,
+        plano_situacion_b64=plano_sit_b64,
+        normativa_forzada=normativa_forzada,
+        normalizar_provincia_fn=normalizar_provincia_ce3x,
+        normalizar_localidad_fn=normalizar_localidad_ce3x,
+    )
 
-        # Cliente / Solicitante
-        lines[12] = b"aV" + to_lat(cli_nom)
-        lines[14] = b"aV" + to_lat(cli_nom)
-        lines[16] = b"aV" + to_lat(direccion)
-        lines[18] = b"aV" + to_lat(tec_tel)
-        lines[20] = b"aV" + to_lat(tec_email)
+    chunks[1] = dumps_ce3x_p0(obj2, crlf=False)
+    chunks[2] = dumps_ce3x_p0(obj3, crlf=False)
 
-        # Técnico Certificador
-        lines[22] = b"aV" + to_lat(tec_nom)
-        lines[24] = b"aV" + to_lat(tec_empresa)
-        lines[26] = b"aV" + to_lat(tec_tel)
-        lines[28] = b"aV" + to_lat(tec_email)
-        lines[30] = b"aV" + to_lat(codigo_postal)
+    # Si no se inyectan instalaciones propias, sincronizar superficies de plantilla en OBJ 5
+    if not instalaciones and superficie_util and len(chunks) > 4:
+        chunks[4] = _reescalar_obj5_plantilla(chunks[4], float(superficie_util))
 
-        # Referencia Catastral (20 caracteres)
-        lines[33] = b"V" + to_lat(rc_clean)
-
-        # Localidad y Provincia del Técnico / Cliente
-        lines[35] = b"aaV" + to_lat(tec_mun)
-        lines[37] = b"aV" + to_lat(tec_prov)
-        lines[39] = b"aV" + to_lat(tec_cp)
-        lines[41] = b"aV" + to_lat(tec_nif)
-        lines[43] = b"aV" + to_lat(tec_nif)
-        lines[45] = b"aV" + to_lat(tec_dir)
-        lines[48] = b"aV" + to_lat(tec_mun)
-        lines[50] = b"aV" + to_lat(tec_cp)
-        lines[52] = b"aV" + to_lat(tec_tit)
-        # Grado de protección del edificio (obj1[26])
-        # Controles Choice de CE3X admiten estrictamente: 'Ninguna', 'Integral', 'Estructural', 'Ambiental'
-        # NUNCA inyectar texto de colegio profesional aquí, ya que pertenece al XML y PDF oficial,
-        # y en CE3X provoca una excepción en wx.Choice.SetStringSelection que congela el diálogo 'Abriendo...'
-        grado_prot = kwargs.get("grado_proteccion", "Ninguna")
-        if grado_prot not in ["Integral", "Estructural", "Ambiental"]:
-            grado_prot = "Ninguna"
-        lines[54] = b"aV" + to_lat(grado_prot)
-
-        # Mutación quirúrgica en Objeto 2 (Datos Generales, índices 60-108)
-        lines[60] = b"V" + to_lat(norm_str)
-        lines[62] = b"aV" + to_lat(tipo_norm)
-        lines[64] = b"aV" + to_lat(prov_norm)
-        loc_gen = normalizar_localidad_ce3x(mun_norm, prov_norm)
-        if prov_norm.lower() == loc_gen.lower() or prov_norm.lower() == mun_norm.lower():
-            lines[66] = b"ag3"
-        else:
-            lines[66] = b"aV" + to_lat(loc_gen)
-        lines[67] = b"aV" + to_lat(zc_norm)
-
-        # Superficie útil real y altura libre
-        sup_str = f"{superficie_util:.2f}".rstrip("0").rstrip(".") if superficie_util else "150"
-        alt_str = f"{altura_libre:.2f}".rstrip("0").rstrip(".") if altura_libre else "2.6"
-        lines[71] = b"aV" + to_lat(sup_str)
-        lines[73] = b"aV" + to_lat(alt_str)
-
-        # Año de construcción real (Línea 97) y Superficie CTE DB-HE (Línea 101)
-        if len(lines) > 102:
-            lines[97] = b"aV" + to_lat(str(ano_construccion))
-            lines[101] = b"aV" + to_lat(sup_str)
-
-        # Sincronización estricta de superficies en Objeto 4 (Instalaciones) y Objeto 5 (Medidas de Mejora)
-        # En la plantilla base de bloque, las dos calderas en cascada cubren el 92% y el 8% de ACS y Calefacción.
-        # Sus superficies originales (138.0 m² y 12.0 m², suma 150 m²) deben sincronizarse exactamente
-        # con superficie_util para evitar que CE3X bloquee la calificación con el aviso modal:
-        # "La instalación de calefacción cubre una demanda superior al 100%"
-        if superficie_util:
-            sup1 = round(superficie_util * 0.92, 2)
-            sup2 = round(superficie_util - sup1, 2)
-            sup1_str = f"{sup1:.2f}".rstrip("0").rstrip(".")
-            sup2_str = f"{sup2:.2f}".rstrip("0").rstrip(".")
-            sup1_bytes = b"V" + to_lat(sup1_str)
-            sup2_bytes = b"V" + to_lat(sup2_str)
-
-            target_indices_sup1 = [1237, 1242, 3984, 3989, 43788, 43793, 71012, 71017]
-            target_indices_sup2 = [1305, 1310, 4031, 4036, 43856, 43861, 71059, 71064]
-
-            for idx in target_indices_sup1:
-                if idx < len(lines) and (lines[idx] == b"V138.0" or (lines[idx].startswith(b"V") and len(lines[idx]) < 15)):
-                    lines[idx] = sup1_bytes
-            for idx in target_indices_sup2:
-                if idx < len(lines) and (lines[idx] == b"V12.0" or (lines[idx].startswith(b"V") and len(lines[idx]) < 15)):
-                    lines[idx] = sup2_bytes
-    resultado_bytes = b"\r\n".join(lines)
+    nuevo_lf = b"".join(chunks)
+    resultado_bytes = nuevo_lf.replace(b"\n", b"\r\n") if usa_crlf else nuevo_lf
     os.makedirs(os.path.dirname(os.path.abspath(ruta_salida)), exist_ok=True)
     with open(ruta_salida, "wb") as f:
         f.write(resultado_bytes)
@@ -1030,5 +1032,59 @@ def inyectar_instalaciones_en_cex(
         },
         "verificacion_pickle_p0_latin1": "OK",
     }
+
+def leer_datos_proyecto_de_cex(ruta_cex: str) -> dict[str, Any]:
+    """Lee OBJ 2 (Datos Administrativos) y OBJ 3 (Datos Generales) de un .cex en formato estructurado."""
+    if not os.path.exists(ruta_cex):
+        raise FileNotFoundError(f"Archivo .cex no encontrado: {ruta_cex}")
+    with open(ruta_cex, "rb") as f:
+        raw = f.read()
+    chunks, _ = localizar_objetos_top_level_cex(raw)
+    obj2 = pickle.loads(chunks[1], encoding="latin1")  # nosec B301
+    obj3 = pickle.loads(chunks[2], encoding="latin1")  # nosec B301
+    return {
+        "valido": True,
+        "archivo_cex": os.path.abspath(ruta_cex),
+        "datos_administrativos": {
+            "nombre_edificio": obj2[0] if len(obj2) > 0 else "",
+            "direccion": obj2[1] if len(obj2) > 1 else "",
+            "localidad": obj2[2] if len(obj2) > 2 else "",
+            "provincia": obj2[3] if len(obj2) > 3 else "",
+            "codigo_postal": obj2[14] if len(obj2) > 14 else "",
+            "referencias_catastrales": obj2[15] if len(obj2) > 15 else [],
+            "nombre_cliente": obj2[5] if len(obj2) > 5 else "",
+            "localidad_cliente": obj2[16] if len(obj2) > 16 else "",
+            "provincia_cliente": obj2[17] if len(obj2) > 17 else "",
+            "codigo_postal_cliente": obj2[18] if len(obj2) > 18 else "",
+            "nombre_tecnico": obj2[10] if len(obj2) > 10 else "",
+            "razon_social": obj2[11] if len(obj2) > 11 else "",
+            "nif_tecnico": obj2[19] if len(obj2) > 19 else "",
+            "cif_empresa": obj2[20] if len(obj2) > 20 else "",
+            "titulacion": obj2[25] if len(obj2) > 25 else "",
+            "grado_proteccion": obj2[26] if len(obj2) > 26 else "Ninguna",
+            "uso_edificio": obj2[28] if len(obj2) > 28 else "ResidencialPrivado",
+        },
+        "datos_generales": {
+            "normativa": obj3[0] if len(obj3) > 0 else "",
+            "tipo_edificio": obj3[1] if len(obj3) > 1 else "",
+            "provincia": obj3[2] if len(obj3) > 2 else "",
+            "localidad": obj3[3] if len(obj3) > 3 else "",
+            "zona_climatica": obj3[4] if len(obj3) > 4 else "",
+            "superficie_util_m2": obj3[6] if len(obj3) > 6 else "",
+            "altura_libre_m": obj3[7] if len(obj3) > 7 else "",
+            "plantas_habitables": obj3[8] if len(obj3) > 8 else "",
+            "demanda_acs_l_dia": obj3[9] if len(obj3) > 9 else "",
+            "masa_particiones": obj3[10] if len(obj3) > 10 else "",
+            "ventilacion_ren_h": obj3[16] if len(obj3) > 16 else "",
+            "ano_construccion": obj3[19] if len(obj3) > 19 else "",
+            "superficie_cte_m2": obj3[22] if len(obj3) > 22 else "",
+            "numero_viviendas": obj3[23] if len(obj3) > 23 else "",
+            "plantas_bajo_rasante": obj3[24] if len(obj3) > 24 else "",
+            "plantas_sobre_rasante": obj3[25] if len(obj3) > 25 else "",
+            "imagen_edificio_b64_len": len(obj3[17]) if len(obj3) > 17 and isinstance(obj3[17], str) else 0,
+            "plano_situacion_b64_len": len(obj3[18]) if len(obj3) > 18 and isinstance(obj3[18], str) else 0,
+        },
+    }
+
 
 guardar_fichero_cex_basico = guardar_fichero_cex_completo

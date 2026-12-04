@@ -1,37 +1,53 @@
-import sys
 import os
+import sys
 
 repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 src_dir = os.path.join(repo_root, "src")
 if src_dir not in sys.path:
     sys.path.insert(0, src_dir)
 
-from ce3x_mcp.services.cte_climate import obtener_zona_climatica, estimar_transmitancias_por_ano
-from ce3x_mcp.core.models import ProyectoCertificacion, DatosAdministrativos, DatosGenerales, ResultadoCalificacion
-from ce3x_mcp.services.xml_builder import generar_xml_oficial_30
-from ce3x_mcp.services.cex_codec import guardar_fichero_cex_basico, leer_fichero_cex
+import tempfile
+
+from ce3x_mcp.core.models import (
+    DatosAdministrativos,
+    DatosGenerales,
+    ProyectoCertificacion,
+    ResultadoCalificacion,
+)
+from ce3x_mcp.services.cte_climate import (
+    estimar_transmitancias_por_ano,
+    obtener_zona_climatica,
+)
 from ce3x_mcp.services.equipment_parser import analizar_datos_equipo_climatizacion
 from ce3x_mcp.services.improvement_engine import calcular_paquetes_medidas_mejora
-from ce3x_mcp.services.pvgis_client import calcular_produccion_solar_pvgis
-from ce3x_mcp.services.smart_folder_auditor import auditar_carpeta_inmueble, certificar_inmueble_desde_carpeta, organizar_carpeta_visita
-from ce3x_mcp.services.trials_and_tests import (
-    registrar_visita_e_inspeccion,
-    registrar_ensayo_blower_door,
-    calcular_puentes_termicos_cte,
-    contrastar_facturas_reales,
-    calcular_sombras_estacionales_hueco,
-    calcular_patron_sombras_edificio_colindante,
-    estimar_parametros_terciario_comercial,
-    registrar_ensayo_flujometria_termica_iso9869,
-    calcular_transmitancia_ventana_iso10077,
-    calcular_demanda_acs_cte_he4
+from ce3x_mcp.services.libraries import (
+    inferir_solucion_envolvente_por_ano,
 )
-from ce3x_mcp.services.libraries import CATALOGO_MUROS_FACHADA, CATALOGO_MARCOS_CARPINTERIA
-from ce3x_mcp.services.technician_profile import guardar_perfil_tecnico, obtener_perfil_tecnico
-from ce3x_mcp.services.libraries import inferir_solucion_envolvente_por_ano, CATALOGO_VIDRIOS
 from ce3x_mcp.services.nextgen_report import generar_informe_justificativo_nextgen
 from ce3x_mcp.services.plan_parser import analizar_plano_distribucion_pdf
-import tempfile
+from ce3x_mcp.services.pvgis_client import calcular_produccion_solar_pvgis
+from ce3x_mcp.services.smart_folder_auditor import (
+    auditar_carpeta_inmueble,
+    certificar_inmueble_desde_carpeta,
+    organizar_carpeta_visita,
+)
+from ce3x_mcp.services.technician_profile import (
+    guardar_perfil_tecnico,
+)
+from ce3x_mcp.services.trials_and_tests import (
+    calcular_demanda_acs_cte_he4,
+    calcular_patron_sombras_edificio_colindante,
+    calcular_puentes_termicos_cte,
+    calcular_sombras_estacionales_hueco,
+    calcular_transmitancia_ventana_iso10077,
+    contrastar_facturas_reales,
+    estimar_parametros_terciario_comercial,
+    registrar_ensayo_blower_door,
+    registrar_ensayo_flujometria_termica_iso9869,
+    registrar_visita_e_inspeccion,
+)
+from ce3x_mcp.services.xml_builder import generar_xml_oficial_30
+
 
 def test_cte_climate():
     assert obtener_zona_climatica("A Coruña", "A Coruña") == "C1"
@@ -336,7 +352,10 @@ def test_exhaustive_matrix_scenarios():
     assert 0.8 <= flujo_ensayo["u_medido_w_m2k"] <= 1.5
 
     # 7. Medidas de Mejora RD 390 y NextGen EU
-    from ce3x_mcp.server import proponer_medidas_mejora_rd390, emitir_dictamen_subvenciones_nextgen
+    from ce3x_mcp.server import (
+        emitir_dictamen_subvenciones_nextgen,
+        proponer_medidas_mejora_rd390,
+    )
     prop = proponer_medidas_mejora_rd390(superficie_util=100.0, ano_construccion=1975, zona_climatica="D3")
     assert len(prop["medidas_de_mejora"]) == 3
     assert prop["medidas_de_mejora"][2]["nueva_letra_emisiones"] in ["A", "B"]
@@ -350,7 +369,12 @@ def test_exhaustive_matrix_scenarios():
 
 
 def test_ce3x_verifier_and_rigor():
-    from ce3x_mcp.server import verificar_conexion_ce3x, consultar_catastro, calcular_calificacion_energetica, generar_certificado_completo
+    from ce3x_mcp.server import (
+        calcular_calificacion_energetica,
+        consultar_catastro,
+        generar_certificado_completo,
+        verificar_conexion_ce3x,
+    )
     
     # 1. Verificar instalación y motores oficiales de CE3X v3.2
     v = verificar_conexion_ce3x()
@@ -407,14 +431,14 @@ def test_ce3x_verifier_and_rigor():
 
 def test_cache_and_progress():
     import time
+
+    from ce3x_mcp.server import gestionar_cache_ce3x, reportar_progreso_seguro
     from ce3x_mcp.services.cache_manager import (
         guardar_en_cache,
         obtener_de_cache,
-        purgar_cache_expirada,
         obtener_estadisticas_cache,
-        vaciar_cache_completa
+        vaciar_cache_completa,
     )
-    from ce3x_mcp.server import gestionar_cache_ce3x, reportar_progreso_seguro
     
     with tempfile.TemporaryDirectory() as tmp_dir:
         test_db = os.path.join(tmp_dir, "test_cache.db")
@@ -466,19 +490,20 @@ def test_cache_and_progress():
     print("[PASS] test_cache_and_progress (Caché persistente SQLite, TTL, purga, estadísticas y Context FastMCP)")
 
 def test_shadow_engine_and_cex_injection():
+    import shutil
+
+    from ce3x_mcp.services.cex_codec import (
+        CANONICAL_TEMPLATE_PATH,
+        _localizar_spans_sombras_en_cex,
+        inyectar_patrones_sombra_en_cex,
+        leer_patrones_sombra_de_cex,
+        serialize_obj10_ce3x,
+        serialize_obj11_ce3x,
+    )
     from ce3x_mcp.services.shadow_engine import (
         calcular_matriz_48_sectores_ce3x,
         construir_poligonos_ce3x,
     )
-    from ce3x_mcp.services.cex_codec import (
-        CANONICAL_TEMPLATE_PATH,
-        leer_patrones_sombra_de_cex,
-        inyectar_patrones_sombra_en_cex,
-        serialize_obj10_ce3x,
-        serialize_obj11_ce3x,
-        _localizar_spans_sombras_en_cex,
-    )
-    import shutil
 
     # 1. Validación contra los dos patrones reales de la plantilla oficial CE3X v3.2
     m_oeste = calcular_matriz_48_sectores_ce3x([[-9.0, 42.0, 10.0, 40.0, 10.0, 0.0, -9.0, 0.0]], es_canarias=False)
@@ -557,15 +582,16 @@ def test_shadow_engine_and_cex_injection():
 
 
 def test_envelope_codec_and_cex_injection():
+    import shutil
+
+    from ce3x_mcp.server import obtener_plantilla_toma_datos
     from ce3x_mcp.services.cex_codec import (
         CANONICAL_TEMPLATE_PATH,
         inyectar_envolvente_en_cex,
-        leer_envolvente_de_cex,
         inyectar_patrones_sombra_en_cex,
+        leer_envolvente_de_cex,
     )
     from ce3x_mcp.services.shadow_engine import calcular_matriz_48_sectores_ce3x
-    from ce3x_mcp.server import obtener_plantilla_toma_datos
-    import shutil
 
     # 1. Verificar que el recurso toma_datos_campo ya no depende de ruta hardcodeada
     tpl_txt = obtener_plantilla_toma_datos()
@@ -639,13 +665,14 @@ def test_envelope_codec_and_cex_injection():
 
 
 def test_installations_codec_and_cex_injection():
+    import shutil
+
+    import pytest
     from ce3x_mcp.services.cex_codec import (
         CANONICAL_TEMPLATE_PATH,
-        leer_instalaciones_de_cex,
         inyectar_instalaciones_en_cex,
+        leer_instalaciones_de_cex,
     )
-    import pytest
-    import shutil
 
     # 1. Confirmar detección de caldera fantasma heredada (92% + 8%) en la plantilla base
     lec_tpl = leer_instalaciones_de_cex(CANONICAL_TEMPLATE_PATH)
@@ -732,15 +759,16 @@ def test_installations_codec_and_cex_injection():
 
 
 def test_fase1_server_tools_and_plan_parser():
+    import shutil
+
     import pymupdf
     from ce3x_mcp import server as srv
     from ce3x_mcp.services.cex_codec import (
         CANONICAL_TEMPLATE_PATH,
         inyectar_envolvente_en_cex,
-        leer_patrones_sombra_de_cex,
         leer_instalaciones_de_cex,
+        leer_patrones_sombra_de_cex,
     )
-    import shutil
 
     # 1. Llamada directa a wrappers @mcp.tool que antes tenían recursión infinita
     w = srv.calcular_transmitancia_ventana_iso10077(1.20, 1.40, 1.4, 2.2, 0.20, "warm_edge")
@@ -814,11 +842,17 @@ def test_fase1_server_tools_and_plan_parser():
 
 def test_fase2_climate_localidades_relaxng_and_cache():
     import numpy as np
-    from ce3x_mcp.services.cte_climate import ZONAS_PROVINCIAS_CTE_HE, obtener_zona_climatica
-    from ce3x_mcp.services.cex_codec import normalizar_localidad_ce3x
-    from ce3x_mcp.services.xml_builder import validar_xml_relaxng
-    from ce3x_mcp.services.shadow_engine import _empaquetar_mdt_para_cache, _desempaquetar_mdt_de_cache
     from ce3x_mcp.core.models import InstalacionTermica
+    from ce3x_mcp.services.cex_codec import normalizar_localidad_ce3x
+    from ce3x_mcp.services.cte_climate import (
+        ZONAS_PROVINCIAS_CTE_HE,
+        obtener_zona_climatica,
+    )
+    from ce3x_mcp.services.shadow_engine import (
+        _desempaquetar_mdt_de_cache,
+        _empaquetar_mdt_para_cache,
+    )
+    from ce3x_mcp.services.xml_builder import validar_xml_relaxng
 
     # 1. Tabla completa 52 provincias + saltos de altitud CTE DB-HE Apéndice B (Galicia + España)
     assert len(ZONAS_PROVINCIAS_CTE_HE) == 52
@@ -871,7 +905,8 @@ def test_fase2_climate_localidades_relaxng_and_cache():
 
 
 if __name__ == "__main__":
-    import sys, traceback
+    import sys
+    import traceback
     tests = [
         ("test_fase2_climate_localidades_relaxng_and_cache", test_fase2_climate_localidades_relaxng_and_cache),
         ("test_fase1_server_tools_and_plan_parser", test_fase1_server_tools_and_plan_parser),

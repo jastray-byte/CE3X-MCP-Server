@@ -63,6 +63,7 @@ from ce3x_mcp.services.cex_codec import (
     inyectar_envolvente_en_cex,
     inyectar_instalaciones_en_cex,
     inyectar_patrones_sombra_en_cex,
+    leer_datos_proyecto_de_cex,
     leer_envolvente_de_cex,
     leer_instalaciones_de_cex,
 )
@@ -80,6 +81,7 @@ from ce3x_mcp.services.plan_parser import analizar_plano_distribucion_pdf
 from ce3x_mcp.services.pvgis_client import calcular_produccion_solar_pvgis
 from ce3x_mcp.services.shadow_engine import (
     calcular_patron_sombras_real_desde_rc,
+    calcular_patrones_sombras_por_fachadas_desde_rc,
     obtener_altitud_terreno_rc,
 )
 from ce3x_mcp.services.smart_folder_auditor import (
@@ -582,8 +584,17 @@ def generar_certificado_completo(
     referencia_catastral: Annotated[str | None, Field(description="Referencia Catastral oficial del inmueble.")] = None,
     directorio_salida: Annotated[str | None, Field(description="Ruta al directorio donde se guardarán los archivos generados. Si es None, usa carpeta temporal.")] = None,
     tipologia: Annotated[str, Field(description="Tipología del edificio: 'Bloque', 'Unifamiliar' o 'Terciario'.")] = "Bloque",
-    incluir_sombras_reales: Annotated[bool, Field(description="Si True y hay referencia_catastral, calcula el patrón de sombras real desde Catastro INSPIRE + MDT2 Galicia y lo inyecta en el .cex (por defecto False).")] = False,
+    incluir_sombras_reales: Annotated[bool, Field(description="Si True y hay referencia_catastral, calcula el patrón de sombras real desde Catastro INSPIRE + MDT2 Galicia (con sombras propias) y lo inyecta en el .cex (por defecto False).")] = False,
+    fachadas_sombras: Annotated[list[str] | None, Field(description="Lista opcional de fachadas para calcular patrones de sombra específicos por fachada (ej. ['Oeste', 'Norte', 'Patio_Sur']). Si es None usa ['Centro'].")] = None,
+    incluir_sombras_propias: Annotated[bool, Field(description="Incluye sombras propias arrojadas por alas, retranqueos y patios del propio edificio. Por defecto True.")] = True,
     planta_observador: Annotated[int, Field(description="Planta del inmueble (0=baja, 1=primera, 2=segunda...) para calcular la cota real de sombras si incluir_sombras_reales=True.", ge=0, le=50)] = 1,
+    altura_libre: Annotated[float, Field(description="Altura libre media de planta en metros. Por defecto 2.6 m.", gt=1.5, le=8.0)] = 2.6,
+    plantas_sobre_rasante: Annotated[int, Field(description="Número total de plantas sobre rasante del edificio. Por defecto 1.", ge=1, le=80)] = 1,
+    plantas_bajo_rasante: Annotated[int, Field(description="Número de plantas bajo rasante del edificio. Por defecto 0.", ge=0, le=10)] = 0,
+    demanda_acs_l_dia: Annotated[float | None, Field(description="Demanda diaria de ACS a 60 °C en litros/día (si es None se estima según CTE DB-HE4 y superficie).", ge=0.0)] = None,
+    ruta_imagen_edificio: Annotated[str | None, Field(description="Ruta local opcional a fotografía de fachada (JPG/PNG) para incrustar en Datos Generales de CE3X.")] = None,
+    ruta_plano_situacion: Annotated[str | None, Field(description="Ruta local opcional a plano de situación (JPG/PNG). Si es None y generar_plano_pnoa=True se genera automáticamente con ortofoto IGN PNOA + parcela Catastro.")] = None,
+    generar_plano_pnoa: Annotated[bool, Field(description="Genera automáticamente el Plano de Situación con ortofoto IGN PNOA y contorno catastral. Por defecto True.")] = True,
     ctx: Context | None = None
 ) -> dict[str, Any]:
     """Generación integral de entregables oficiales (.cex, .xml v3.0, .pdf).
@@ -737,15 +748,29 @@ def generar_certificado_completo(
     carta_solar_png = None
     if incluir_sombras_reales and referencia_catastral:
         try:
-            reportar_progreso_seguro(ctx, 88, 100, "Calculando patrón de sombras real (Catastro INSPIRE + MDT2)...")
-            carta_solar_png = os.path.join(out_dir, "Carta_Solar_Sombras_CE3X.png")
-            sombras_reales_info = calcular_patron_sombras_real_desde_rc(
-                referencia_catastral=referencia_catastral,
-                planta_observador=planta_observador,
-                ruta_carta_solar_png=carta_solar_png,
-            )
-            if sombras_reales_info.get("valido") and sombras_reales_info.get("patron_ce3x"):
-                patrones_sombra_lista = [sombras_reales_info["patron_ce3x"]]
+            reportar_progreso_seguro(ctx, 88, 100, "Calculando patrones de sombras reales por fachada (Catastro INSPIRE + MDT2)...")
+            if fachadas_sombras:
+                sombras_reales_info = calcular_patrones_sombras_por_fachadas_desde_rc(
+                    referencia_catastral=referencia_catastral,
+                    fachadas=fachadas_sombras,
+                    planta_observador=planta_observador,
+                    directorio_cartas_png=out_dir,
+                    incluir_sombras_propias=incluir_sombras_propias,
+                )
+                if sombras_reales_info.get("valido") and sombras_reales_info.get("patrones_ce3x"):
+                    patrones_sombra_lista = sombras_reales_info["patrones_ce3x"]
+                    if sombras_reales_info["fachadas"]:
+                        carta_solar_png = sombras_reales_info["fachadas"][0].get("carta_solar_png")
+            else:
+                carta_solar_png = os.path.join(out_dir, "Carta_Solar_Sombras_CE3X.png")
+                sombras_reales_info = calcular_patron_sombras_real_desde_rc(
+                    referencia_catastral=referencia_catastral,
+                    planta_observador=planta_observador,
+                    ruta_carta_solar_png=carta_solar_png,
+                    incluir_sombras_propias=incluir_sombras_propias,
+                )
+                if sombras_reales_info.get("valido") and sombras_reales_info.get("patron_ce3x"):
+                    patrones_sombra_lista = [sombras_reales_info["patron_ce3x"]]
         except Exception as e:
             sombras_reales_info = {"valido": False, "aviso": f"No se pudieron calcular sombras reales: {e}"}
 
@@ -783,13 +808,22 @@ def generar_certificado_completo(
         codigo_postal=codigo_postal,
         ano_construccion=ano_construccion,
         superficie_util=superficie_util,
+        altura_libre=altura_libre,
         zona_climatica=zona,
         referencia_catastral=referencia_catastral or "",
         nombre_tecnico=nombre_tec,
         nif_tecnico=nif_tec,
+        cif_empresa=perfil.get("cif_empresa") or None,
         titulacion=tit_tec,
         razon_social=empresa_tec,
-        tipologia="ViviendaBloque",
+        tipo_edificio=tipologia,
+        tipologia=tipologia,
+        plantas_sobre_rasante=plantas_sobre_rasante,
+        plantas_bajo_rasante=plantas_bajo_rasante,
+        demanda_acs_l_dia=demanda_acs_l_dia,
+        ruta_imagen_edificio=ruta_imagen_edificio,
+        ruta_plano_situacion=ruta_plano_situacion,
+        generar_plano_pnoa=generar_plano_pnoa,
         patrones_sombra=patrones_sombra_lista,
         instalaciones=instalaciones_cex,
     )
@@ -1018,6 +1052,7 @@ def configurar_perfil_tecnico_colegiado(
     colegio_profesional: Annotated[str, Field(description="Nombre oficial del Colegio Profesional (ej. 'Colegio Oficial de la Arquitectura Técnica de A Coruña').")],
     numero_colegiado: Annotated[str, Field(description="Número de colegiado profesional.")],
     razon_social: Annotated[str, Field(description="Razón social del estudio o empresa técnica (opcional).")] = "",
+    cif_empresa: Annotated[str, Field(description="CIF de la sociedad o estudio profesional (opcional; si se omite se usa nif_tecnico).")] = "",
     domicilio: Annotated[str, Field(description="Domicilio o dirección profesional del técnico.")] = "",
     municipio: Annotated[str, Field(description="Municipio del domicilio profesional.")] = "",
     provincia: Annotated[str, Field(description="Provincia del domicilio profesional.")] = "",
@@ -1026,42 +1061,23 @@ def configurar_perfil_tecnico_colegiado(
     email: Annotated[str, Field(description="Correo electrónico profesional de contacto.")] = "",
     comunidad_autonoma: Annotated[str, Field(description="Comunidad Autónoma donde ejerce habitualmente la actividad.")] = "Galicia"
 ) -> dict[str, Any]:
-    """Configuración y persistencia del perfil profesional del técnico competente.
-    
-    Args:
-        nombre_tecnico: Nombre completo del profesional.
-        nif_tecnico: NIF/NIE del profesional.
-        titulacion: Titulación técnica colegiada.
-        colegio_profesional: Colegio profesional oficial.
-        numero_colegiado: Número de colegiación.
-        razon_social: Empresa o sociedad profesional.
-        domicilio: Dirección profesional.
-        municipio: Municipio profesional.
-        provincia: Provincia profesional.
-        codigo_postal: Código postal profesional.
-        telefono: Teléfono de contacto.
-        email: Email de contacto.
-        comunidad_autonoma: Comunidad autónoma.
-        
-    Returns:
-        Diccionario con el perfil persistido y confirmación de guardado.
-    """
-    perfil = {
-        "nombre_tecnico": nombre_tecnico,
-        "nif_tecnico": nif_tecnico,
-        "titulacion": titulacion,
-        "colegio_profesional": colegio_profesional,
-        "numero_colegiado": numero_colegiado,
-        "razon_social": razon_social,
-        "domicilio": domicilio,
-        "municipio": municipio,
-        "provincia": provincia,
-        "codigo_postal": codigo_postal,
-        "telefono": telefono,
-        "email": email,
-        "comunidad_autonoma": comunidad_autonoma
-    }
-    return guardar_perfil_tecnico(perfil)
+    """Configuración y persistencia del perfil profesional del técnico competente."""
+    return guardar_perfil_tecnico(
+        nombre_tecnico=nombre_tecnico,
+        nif_tecnico=nif_tecnico,
+        titulacion=titulacion,
+        colegio_profesional=colegio_profesional,
+        numero_colegiado=numero_colegiado,
+        razon_social=razon_social or None,
+        cif_empresa=cif_empresa or None,
+        domicilio=domicilio or None,
+        municipio=municipio or None,
+        provincia=provincia or None,
+        codigo_postal=codigo_postal or None,
+        telefono=telefono or None,
+        email=email or None,
+        comunidad_autonoma=comunidad_autonoma,
+    )
 
 
 DESC_SOMBRAS_HUECO = """Calcula los factores reductores de sombra estacionales (verano e invierno) y el factor solar modificado Fs para huecos acristalados debidos a elementos de sombra propios (voladizos, retranqueos y aleros) según CTE DB-HE.
@@ -1294,17 +1310,21 @@ Comportamiento y efectos secundarios:
 def calcular_patron_sombras_catastro_real(
     referencia_catastral: Annotated[str, Field(description="Referencia Catastral oficial del inmueble (14 o 20 caracteres, ej. '8134709NJ4083S').")],
     planta_observador: Annotated[int, Field(description="Planta del inmueble analizado (0=baja, 1=primera, 2=segunda...). Por defecto 1.", ge=0, le=50)] = 1,
+    fachada_observador: Annotated[str, Field(description="Fachada concreta donde situar el observador: 'Centro' (global), 'Norte', 'Sur', 'Este', 'Oeste', 'NE', 'NO', 'SE', 'SO' o 'Patio_Norte'/'Patio_Sur'/'Patio_Este'/'Patio_Oeste'. Por defecto 'Centro'.")] = "Centro",
+    incluir_sombras_propias: Annotated[bool, Field(description="Si True (por defecto), incluye las sombras propias arrojadas por alas en L/U, patios interiores, retranqueos y cuerpos más altos del propio edificio.")] = True,
     altura_planta_m: Annotated[float, Field(description="Altura media de planta entre forjados en metros para extruir edificios vecinos. Por defecto 3.0 m.", gt=2.0, le=6.0)] = 3.0,
     radio_m: Annotated[float, Field(description="Radio de búsqueda de edificios y relieve alrededor del inmueble en metros (50 a 250 m). Por defecto 150.0 m.", ge=50.0, le=250.0)] = 150.0,
     nombre_patron: Annotated[str | None, Field(description="Nombre personalizado para el patrón de sombras en CE3X. Si es None se genera automáticamente.")] = None,
     ruta_carta_solar_png: Annotated[str | None, Field(description="Ruta opcional de salida (.png) para guardar la lámina gráfica de Carta Solar CE3X.")] = None,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
-    """Cálculo real de patrón de sombras CE3X (polígonos + matriz 48 sectores) desde Catastro INSPIRE + MDT2."""
-    reportar_progreso_seguro(ctx, 20, 100, f"Consultando Catastro INSPIRE y MDT2 para {referencia_catastral}...")
+    """Cálculo real de patrón de sombras CE3X (polígonos + matriz 48 sectores) por fachada y con sombras propias desde Catastro INSPIRE + MDT2."""
+    reportar_progreso_seguro(ctx, 20, 100, f"Consultando Catastro INSPIRE y MDT2 para {referencia_catastral} ({fachada_observador})...")
     res = calcular_patron_sombras_real_desde_rc(
         referencia_catastral=referencia_catastral,
         planta_observador=planta_observador,
+        fachada_observador=fachada_observador,
+        incluir_sombras_propias=incluir_sombras_propias,
         altura_planta_m=altura_planta_m,
         radio_m=radio_m,
         nombre_patron=nombre_patron,
@@ -1314,10 +1334,10 @@ def calcular_patron_sombras_catastro_real(
     return res
 
 
-DESC_INYECTAR_SOMBRAS_CEX = """Calcula el patrón de sombras real desde Catastro INSPIRE (BU.BuildingPart) + MDT2 Galicia (o a partir de vértices medidos) e inyecta los polígonos cuadriláteros y la matriz exacta de 48 sectores solares directamente en los Objetos 10 y 11 de cualquier archivo de proyecto nativo .cex de CE3X v3.2.
+DESC_INYECTAR_SOMBRAS_CEX = """Calcula el patrón de sombras real por fachada (incluyendo sombras propias arrojadas por alas, patios y retranqueos del propio edificio) desde Catastro INSPIRE (BU.BuildingPart) + MDT2 Galicia e inyecta los polígonos cuadriláteros y matrices de 48 sectores solares directamente en los Objetos 10 y 11 de cualquier archivo .cex de CE3X v3.2.
 
 Cuándo usar:
-    Invoque esta herramienta cuando el técnico ya tenga un archivo .cex (creado en CE3X o por este MCP) y quiera incorporar el patrón de sombras real de los edificios vecinos y el terreno para seleccionarlo en CE3X sin introducir vértices a mano.
+    Invoque esta herramienta cuando el técnico ya tenga un archivo .cex y quiera incorporar uno o varios patrones de sombra reales específicos por fachada (ej. fachadas=['Oeste', 'Norte', 'Patio_Sur']) con sombras propias y vecinos.
 
 Comportamiento y efectos secundarios:
     Operación de escritura quirúrgica en disco (Write). Preserva intactos byte a byte los Objetos 1-9 y 12-15 del .cex, crea copia de seguridad .bak automática por defecto, y verifica la re-lectura pickle protocolo 0 / Latin-1 tras escribir."""
@@ -1327,26 +1347,73 @@ def inyectar_sombras_reales_en_cex(
     ruta_cex_entrada: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 donde se inyectará el patrón de sombras.")],
     referencia_catastral: Annotated[str, Field(description="Referencia Catastral oficial (14 o 20 caracteres) para descargar edificios vecinos y MDT2 real.")],
     planta_observador: Annotated[int, Field(description="Planta del inmueble analizado (0=baja, 1=primera, 2=segunda...). Por defecto 1.", ge=0, le=50)] = 1,
+    fachada_observador: Annotated[str, Field(description="Fachada única a calcular ('Centro', 'Norte', 'Sur', 'Este', 'Oeste', 'NE', 'NO', 'SE', 'SO', 'Patio_Sur'...). Ignorada si se pasa `fachadas`.")] = "Centro",
+    fachadas: Annotated[list[str] | None, Field(description="Lista opcional de fachadas para generar e inyectar un patrón dedicado para cada una en una sola pasada (ej. ['Oeste', 'Norte', 'Patio_Sur']).")] = None,
+    incluir_sombras_propias: Annotated[bool, Field(description="Si True (por defecto), contempla las sombras propias arrojadas por la geometría del propio edificio.")] = True,
     altura_planta_m: Annotated[float, Field(description="Altura media entre forjados en metros para edificios vecinos. Por defecto 3.0 m.", gt=2.0, le=6.0)] = 3.0,
     radio_m: Annotated[float, Field(description="Radio de entorno en metros (50 a 250 m). Por defecto 150.0 m.", ge=50.0, le=250.0)] = 150.0,
-    nombre_patron: Annotated[str | None, Field(description="Nombre con el que aparecerá el patrón en CE3X (ej. 'Entorno Real P2').")] = None,
+    nombre_patron: Annotated[str | None, Field(description="Nombre (o prefijo si se pasa `fachadas`) con el que aparecerá el patrón en CE3X.")] = None,
     ruta_cex_salida: Annotated[str | None, Field(description="Ruta opcional del nuevo archivo .cex. Si es None, actualiza ruta_cex_entrada creando copia .bak.")] = None,
-    guardar_carta_solar_png: Annotated[bool, Field(description="Si True, guarda la lámina PNG de Carta Solar CE3X junto al archivo .cex. Por defecto True.")] = True,
+    guardar_carta_solar_png: Annotated[bool, Field(description="Si True, guarda las láminas PNG de Carta Solar CE3X junto al archivo .cex. Por defecto True.")] = True,
     crear_backup: Annotated[bool, Field(description="Crea copia de seguridad .bak si se sobrescribe el archivo original. Por defecto True.")] = True,
     ctx: Context | None = None,
 ) -> dict[str, Any]:
-    """Calcula e inyecta un patrón de sombras real Catastro + MDT2 directamente en un archivo .cex nativo de CE3X v3.2."""
+    """Calcula e inyecta uno o varios patrones de sombras reales por fachada (con sombras propias) directamente en un archivo .cex nativo de CE3X v3.2."""
     reportar_progreso_seguro(ctx, 20, 100, f"Calculando horizonte real Catastro + MDT2 para {referencia_catastral}...")
     destino_cex = ruta_cex_salida or ruta_cex_entrada
+    base_dir = os.path.dirname(os.path.abspath(destino_cex))
+
+    if fachadas:
+        multi = calcular_patrones_sombras_por_fachadas_desde_rc(
+            referencia_catastral=referencia_catastral,
+            fachadas=fachadas,
+            planta_observador=planta_observador,
+            altura_planta_m=altura_planta_m,
+            radio_m=radio_m,
+            prefijo_nombre=nombre_patron,
+            directorio_cartas_png=base_dir if guardar_carta_solar_png else None,
+            incluir_sombras_propias=incluir_sombras_propias,
+        )
+        reportar_progreso_seguro(ctx, 75, 100, f"Inyectando {len(multi['patrones_ce3x'])} patrones de fachada en OBJ 10/11...")
+        inyeccion = inyectar_patrones_sombra_en_cex(
+            ruta_cex_entrada=ruta_cex_entrada,
+            patrones_nuevos=multi["patrones_ce3x"],
+            ruta_cex_salida=ruta_cex_salida,
+            crear_backup=crear_backup,
+        )
+        reportar_progreso_seguro(ctx, 100, 100, "Patrones de sombras reales por fachada inyectados y verificados en .cex.")
+        return {
+            "valido": True,
+            "inyeccion_cex": inyeccion,
+            "referencia_catastral": multi["referencia_catastral"],
+            "incluir_sombras_propias": incluir_sombras_propias,
+            "num_fachadas_calculadas": multi["num_fachadas_calculadas"],
+            "patrones_inyectados": [
+                {
+                    "fachada": f["fachada_observador"],
+                    "nombre": f["patron_ce3x"]["nombre"],
+                    "num_poligonos": f["patron_ce3x"]["num_poligonos"],
+                    "sombra_media_48_pct": f["patron_ce3x"]["sombra_media_48_pct"],
+                    "sombra_max_sector_pct": f["patron_ce3x"]["sombra_max_sector_pct"],
+                    "sombras_propias_detectadas": f["sombras_propias_detectadas"],
+                    "max_elev_sombra_propia_deg": f["max_elev_sombra_propia_deg"],
+                    "carta_solar_png": f["carta_solar_png"],
+                }
+                for f in multi["fachadas"]
+            ],
+        }
+
     ruta_png = None
     if guardar_carta_solar_png:
-        base_dir = os.path.dirname(os.path.abspath(destino_cex))
         rc14 = referencia_catastral.strip().upper()[:14]
-        ruta_png = os.path.join(base_dir, f"Carta_Solar_CE3X_{rc14}_P{planta_observador}.png")
+        suf = "" if fachada_observador.strip().lower() == "centro" else f"_{fachada_observador.strip()}"
+        ruta_png = os.path.join(base_dir, f"Carta_Solar_CE3X_{rc14}_P{planta_observador}{suf}.png")
 
     calculo = calcular_patron_sombras_real_desde_rc(
         referencia_catastral=referencia_catastral,
         planta_observador=planta_observador,
+        fachada_observador=fachada_observador,
+        incluir_sombras_propias=incluir_sombras_propias,
         altura_planta_m=altura_planta_m,
         radio_m=radio_m,
         nombre_patron=nombre_patron,
@@ -1365,6 +1432,10 @@ def inyectar_sombras_reales_en_cex(
         "inyeccion_cex": inyeccion,
         "referencia_catastral": calculo["referencia_catastral"],
         "direccion": calculo["direccion"],
+        "fachada_observador": calculo["fachada_observador"],
+        "incluye_sombras_propias": calculo["incluye_sombras_propias"],
+        "sombras_propias_detectadas": calculo["sombras_propias_detectadas"],
+        "max_elev_sombra_propia_deg": calculo["max_elev_sombra_propia_deg"],
         "fuentes_utilizadas": calculo["fuentes_utilizadas"],
         "num_edificios_vecinos": calculo["num_edificios_vecinos"],
         "patron_inyectado": {
@@ -1377,6 +1448,22 @@ def inyectar_sombras_reales_en_cex(
         "resumen_sectores": calculo["resumen_sectores"],
         "carta_solar_png": calculo["carta_solar_png"],
     }
+
+
+DESC_LEER_DATOS_PROYECTO_CEX = """Inspecciona y extrae los Objetos 2 (Datos Administrativos) y 3 (Datos Generales) de cualquier archivo nativo .cex de CE3X v3.2, incluyendo localización, técnico/razón social, NIF/CIF, titulación, demanda de ACS, plantas sobre/bajo rasante y presencia de imágenes embebidas.
+
+Cuándo usar:
+    Invoque esta herramienta para auditar que un archivo .cex no arrastra datos heredados de plantilla (Pamplona, 112 l/día, 8 plantas o campos intercambiados) antes de entregarlo o abrirlo en CE3X.
+
+Comportamiento y efectos secundarios:
+    Operación de solo lectura (Read-Only). No modifica ningún archivo en disco."""
+
+@mcp.tool(description=DESC_LEER_DATOS_PROYECTO_CEX, annotations={"read_only_hint": True, "idempotent_hint": True})
+def leer_datos_proyecto_cex(
+    ruta_cex: Annotated[str, Field(description="Ruta absoluta al archivo .cex de CE3X v3.2 a inspeccionar.")]
+) -> dict[str, Any]:
+    """Lee Datos Administrativos (OBJ 2) y Datos Generales (OBJ 3) de un archivo .cex."""
+    return leer_datos_proyecto_de_cex(ruta_cex)
 
 
 DESC_LEER_ENVOLVENTE_CEX = """Inspecciona y extrae la envolvente térmica completa (Objeto 4: cerramientos opacos, huecos y puentes térmicos) de cualquier archivo nativo .cex de CE3X v3.2 sin alterar el fichero.

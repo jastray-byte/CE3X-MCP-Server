@@ -28,8 +28,53 @@ from typing import Any
 import numpy as np
 import requests
 from PIL import Image, ImageDraw, ImageFont
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
+
+_NORMALES_FACHADA: dict[str, tuple[float, float]] = {
+    "N": (0.0, 1.0),
+    "NORTE": (0.0, 1.0),
+    "S": (0.0, -1.0),
+    "SUR": (0.0, -1.0),
+    "E": (1.0, 0.0),
+    "ESTE": (1.0, 0.0),
+    "O": (-1.0, 0.0),
+    "W": (-1.0, 0.0),
+    "OESTE": (-1.0, 0.0),
+    "NE": (0.70710678, 0.70710678),
+    "NORESTE": (0.70710678, 0.70710678),
+    "NO": (-0.70710678, 0.70710678),
+    "NW": (-0.70710678, 0.70710678),
+    "NOROESTE": (-0.70710678, 0.70710678),
+    "SE": (0.70710678, -0.70710678),
+    "SURESTE": (0.70710678, -0.70710678),
+    "SO": (-0.70710678, -0.70710678),
+    "SW": (-0.70710678, -0.70710678),
+    "SUROESTE": (-0.70710678, -0.70710678),
+}
+
+_NOMBRE_FACHADA_CANONICO: dict[str, str] = {
+    "N": "Norte",
+    "NORTE": "Norte",
+    "S": "Sur",
+    "SUR": "Sur",
+    "E": "Este",
+    "ESTE": "Este",
+    "O": "Oeste",
+    "W": "Oeste",
+    "OESTE": "Oeste",
+    "NE": "NE",
+    "NORESTE": "NE",
+    "NO": "NO",
+    "NW": "NO",
+    "NOROESTE": "NO",
+    "SE": "SE",
+    "SURESTE": "SE",
+    "SO": "SO",
+    "SW": "SO",
+    "SUROESTE": "SO",
+    "CENTRO": "Centro",
+}
 
 IDEG_MDT2_URL = "https://ideg.xunta.gal/servizos/rest/services/Elevacions/Mdt2_PNOA09_10/ImageServer/exportImage"
 CATASTRO_WFS_BU = "https://ovc.catastro.meh.es/INSPIRE/wfsBU.aspx"
@@ -285,14 +330,19 @@ def descargar_edificios_catastro_wfs(
         if floors <= 0:
             continue
         rings = []
+        holes = []
         for ext in bp.iter():
-            if ext.tag.split("}")[-1] == "exterior":
+            tag_local = ext.tag.split("}")[-1]
+            if tag_local in ("exterior", "interior"):
                 for pl in ext.iter():
                     if pl.tag.split("}")[-1] == "posList" and pl.text:
                         nums = [float(v) for v in pl.text.strip().split()]
                         pts = [(nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2)]
                         if len(pts) >= 3:
-                            rings.append(pts)
+                            if tag_local == "exterior":
+                                rings.append(pts)
+                            else:
+                                holes.append(pts)
         if not rings:
             continue
         ring = rings[0]
@@ -306,15 +356,168 @@ def descargar_edificios_catastro_wfs(
             "height_m": h_m,
             "centroid": (cx, cy),
             "ring": ring,
+            "holes": holes,
         })
     return parts
 
 
 # ==============================================================================
-# 3. RAY-CASTING 360° Y POLÍGONOS CUADRILÁTEROS NATIVOS CE3X
+# 3. POSICIONAMIENTO POR FACHADA, SOMBRAS PROPIAS Y RAY-CASTING 360°
 # ==============================================================================
+def _parsear_fachada_observador(fachada_observador: str | None) -> tuple[str, tuple[float, float] | None, bool]:
+    """
+    Normaliza el descriptor de fachada del observador.
+    Admite 'Centro', 'Norte', 'Sur', 'Este', 'Oeste', 'NE', 'NO', 'SE', 'SO'
+    y variantes de patio interior ('Patio_Sur', 'Patio Norte', etc.).
+    Devuelve `(etiqueta_canonica, vector_normal_objetivo_o_None, es_patio)`.
+    """
+    raw = (fachada_observador or "Centro").strip()
+    if not raw or raw.upper() == "CENTRO":
+        return "Centro", None, False
+    es_patio = "PATIO" in raw.upper()
+    limpio = re.sub(r"(?i)patio[\s_\-]*", "", raw).strip().upper()
+    if limpio in _NORMALES_FACHADA:
+        canon = _NOMBRE_FACHADA_CANONICO[limpio]
+        etiqueta = f"Patio {canon}" if es_patio else canon
+        return etiqueta, _NORMALES_FACHADA[limpio], es_patio
+    return "Centro", None, False
+
+
+def resolver_punto_observador_fachada(
+    x_centro: float,
+    y_centro: float,
+    building_parts: list[dict[str, Any]],
+    refcat_14: str,
+    fachada_observador: str = "Centro",
+    planta_observador: int = 1,
+    offset_exterior_m: float = 0.35,
+) -> dict[str, Any]:
+    """
+    Calcula el punto exacto del observador (ox, oy) y la normal exterior real (fnx, fny)
+    sobre la fachada solicitada de la huella catastral (`BU.BuildingPart`) del edificio objeto.
+    """
+    etiqueta, target_n, es_patio = _parsear_fachada_observador(fachada_observador)
+    if target_n is None:
+        return {
+            "fachada": "Centro",
+            "obs_x": float(x_centro),
+            "obs_y": float(y_centro),
+            "facade_normal": None,
+            "longitud_fachada_m": None,
+            "es_patio": False,
+            "resuelto_en_huella": False,
+        }
+
+    rc_up = (refcat_14 or "").strip().upper()[:14]
+    own_all = [bp for bp in building_parts if bp.get("refcat", "").upper() == rc_up]
+    min_fl = max(1, int(planta_observador))
+    own_level = [bp for bp in own_all if int(bp.get("floors", 1)) >= min_fl] or own_all
+
+    polys: list[Polygon] = []
+    for bp in own_level:
+        ring = bp.get("ring") or []
+        holes = bp.get("holes") or []
+        if len(ring) >= 3:
+            p = Polygon(ring, holes)
+            if not p.is_valid:
+                p = p.buffer(0)
+            if not p.is_empty and p.area > 0.5:
+                polys.append(p)
+
+    if not polys:
+        # Sin huella propia en WFS: desplazar ligeramente desde el centroide en la normal pedida
+        return {
+            "fachada": etiqueta,
+            "obs_x": float(x_centro + target_n[0] * offset_exterior_m),
+            "obs_y": float(y_centro + target_n[1] * offset_exterior_m),
+            "facade_normal": target_n,
+            "longitud_fachada_m": None,
+            "es_patio": es_patio,
+            "resuelto_en_huella": False,
+        }
+
+    own_union = unary_union(polys)
+    geoms = list(own_union.geoms) if hasattr(own_union, "geoms") else [own_union]
+    cx_u, cy_u = own_union.centroid.x, own_union.centroid.y
+    tnx, tny = target_n
+
+    candidatos: list[dict[str, Any]] = []
+    for g in geoms:
+        if not isinstance(g, Polygon):
+            continue
+        anillos: list[tuple[list[tuple[float, float]], bool]] = [(list(g.exterior.coords), False)]
+        for intr in g.interiors:
+            anillos.append((list(intr.coords), True))
+        for coords_ring, es_anillo_interior in anillos:
+            for (x1, y1), (x2, y2) in zip(coords_ring[:-1], coords_ring[1:]):
+                seg_len = math.hypot(x2 - x1, y2 - y1)
+                if seg_len < 1.2:
+                    continue
+                mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+                # Normal candidata perpendicular al segmento
+                nx, ny = (y2 - y1) / seg_len, -(x2 - x1) / seg_len
+                # Verificar con Shapely que apunta estrictamente hacia el exterior de la huella
+                if own_union.contains(Point(mx + nx * 0.08, my + ny * 0.08)):
+                    nx, ny = -nx, -ny
+                dot = nx * tnx + ny * tny
+                if dot < 0.45:
+                    continue
+                proj_ext = (mx - cx_u) * tnx + (my - cy_u) * tny
+                candidatos.append({
+                    "mx": mx,
+                    "my": my,
+                    "nx": nx,
+                    "ny": ny,
+                    "len": seg_len,
+                    "dot": dot,
+                    "proj_ext": proj_ext,
+                    "es_interior": es_anillo_interior,
+                })
+
+    if not candidatos:
+        # Fallback al punto extremo de la envolvente en la dirección solicitada
+        minx, miny, maxx, maxy = own_union.bounds
+        rad_approx = max(1.0, 0.5 * math.hypot(maxx - minx, maxy - miny))
+        return {
+            "fachada": etiqueta,
+            "obs_x": float(cx_u + tnx * (rad_approx * 0.5 + offset_exterior_m)),
+            "obs_y": float(cy_u + tny * (rad_approx * 0.5 + offset_exterior_m)),
+            "facade_normal": target_n,
+            "longitud_fachada_m": None,
+            "es_patio": es_patio,
+            "resuelto_en_huella": False,
+        }
+
+    if es_patio:
+        interiores = [c for c in candidatos if c["es_interior"]]
+        pool = interiores if interiores else sorted(candidatos, key=lambda c: c["proj_ext"])[: max(1, len(candidatos) // 2)]
+        elegido = max(pool, key=lambda c: c["len"] * (c["dot"] ** 2))
+    else:
+        exteriores = [c for c in candidatos if not c["es_interior"]] or candidatos
+        max_proj = max(c["proj_ext"] for c in exteriores)
+        min_proj = min(c["proj_ext"] for c in exteriores)
+        span = max(1.0, max_proj - min_proj)
+        # Prioriza fachada exterior avanzada, bien alineada y con longitud representativa
+        elegido = max(
+            exteriores,
+            key=lambda c: (c["dot"] ** 2) * math.sqrt(c["len"]) * (0.65 + 0.35 * (c["proj_ext"] - min_proj) / span),
+        )
+
+    ox = elegido["mx"] + elegido["nx"] * offset_exterior_m
+    oy = elegido["my"] + elegido["ny"] * offset_exterior_m
+    return {
+        "fachada": etiqueta,
+        "obs_x": round(float(ox), 3),
+        "obs_y": round(float(oy), 3),
+        "facade_normal": (round(float(elegido["nx"]), 5), round(float(elegido["ny"]), 5)),
+        "longitud_fachada_m": round(float(elegido["len"]), 2),
+        "es_patio": es_patio or bool(elegido["es_interior"]),
+        "resuelto_en_huella": True,
+    }
+
+
 def _ray_segment_dist(
-    ox: float, oy: float, dx: float, dy: float, x1: float, y1: float, x2: float, y2: float
+    ox: float, oy: float, dx: float, dy: float, x1: float, y1: float, x2: float, y2: float, t_min: float = 0.25
 ) -> float | None:
     sx, sy = x2 - x1, y2 - y1
     denom = dx * sy - dy * sx
@@ -323,7 +526,7 @@ def _ray_segment_dist(
     qpx, qpy = x1 - ox, y1 - oy
     t = (qpx * sy - qpy * sx) / denom
     u = (qpx * dy - qpy * dx) / denom
-    if t > 0.25 and -1e-6 <= u <= 1.0 + 1e-6:
+    if t > t_min and -1e-6 <= u <= 1.0 + 1e-6:
         return t
     return None
 
@@ -385,31 +588,78 @@ def calcular_horizonte_sombras_360(
     exclude_refcat: str = "",
     max_dist_m: float = 150.0,
     tol_simplificacion_deg: float = 2.5,
+    incluir_sombras_propias: bool = True,
+    facade_normal: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
-    """Calcula horizonte 360° en convenio CE3X (0°=Sur, -90°=Este, +90°=Oeste, ±180°=Norte)."""
+    """
+    Calcula horizonte 360° en convenio CE3X (0°=Sur, -90°=Este, +90°=Oeste, ±180°=Norte).
+    - Si `facade_normal=(fnx, fny)` está definida, restringe el trazado al hemisferio frontal
+      de esa fachada (`dot(ray, facade_normal) > 0.03`) evitando obstrucciones ficticias por detrás
+      del propio cerramiento.
+    - Si `incluir_sombras_propias=True`, incluye los cuerpos del propio edificio (`refcat == exclude_refcat`),
+      capturando alas en L/U, retranqueos, patios interiores y cuerpos más altos de la misma parcela.
+    """
     az_degs = list(range(-180, 181, 1))
     elev_terrain: list[float] = []
     elev_buildings: list[float] = []
+    elev_self: list[float] = []
     elev_total: list[float] = []
     hit_details: list[dict[str, Any] | None] = []
 
+    rc_exc = (exclude_refcat or "").strip().upper()
+    obs_pt = Point(obs_x, obs_y)
+
     b_data = []
+    num_own_parts = 0
+    num_neighbor_parts = 0
     for bp in building_parts:
-        if exclude_refcat and bp["refcat"] == exclude_refcat:
+        bp_rc = str(bp.get("refcat", "")).strip().upper()
+        es_propio = bool(rc_exc and bp_rc == rc_exc)
+        if es_propio and not incluir_sombras_propias:
             continue
         cx, cy = bp["centroid"]
-        if math.hypot(cx - obs_x, cy - obs_y) > max_dist_m + 35.0:
+        if math.hypot(cx - obs_x, cy - obs_y) > max_dist_m + 45.0:
             continue
         z_base = sample_mdt(mdt, cx, cy)
         z_top = z_base + bp["height_m"]
         ring = bp["ring"]
+        holes = bp.get("holes") or []
+
+        # En modo Centro sin facade_normal, excluir únicamente el cuerpo exacto que contiene al observador
+        if es_propio and facade_normal is None:
+            try:
+                poly_bp = Polygon(ring, holes)
+                if poly_bp.contains(obs_pt):
+                    continue
+            except Exception:
+                pass
+
         segs = [(ring[i], ring[(i + 1) % len(ring)]) for i in range(len(ring))]
-        b_data.append((bp, z_top, segs))
+        for h_ring in holes:
+            if len(h_ring) >= 3:
+                segs.extend([(h_ring[i], h_ring[(i + 1) % len(h_ring)]) for i in range(len(h_ring))])
+
+        b_data.append((bp, z_top, segs, es_propio))
+        if es_propio:
+            num_own_parts += 1
+        else:
+            num_neighbor_parts += 1
+
+    fnx, fny = facade_normal if facade_normal is not None else (0.0, 0.0)
 
     for az in az_degs:
         rad = math.radians(az)
         dx = -math.sin(rad)
         dy = -math.cos(rad)
+
+        # Hemisferio trasero de una fachada específica: no recibe radiación directa por detrás
+        if facade_normal is not None and (dx * fnx + dy * fny) <= 0.03:
+            elev_terrain.append(0.0)
+            elev_buildings.append(0.0)
+            elev_self.append(0.0)
+            elev_total.append(0.0)
+            hit_details.append(None)
+            continue
 
         max_et = 0.0
         for dist in range(6, int(max_dist_m) + 1, 3):
@@ -422,18 +672,22 @@ def calcular_horizonte_sombras_360(
             max_et = max(max_et, ang)
 
         max_eb = 0.0
+        max_eself = 0.0
         best_hit = None
-        for bp, z_top, segs in b_data:
+        for bp, z_top, segs, es_propio in b_data:
             if z_top <= obs_z:
                 continue
+            t_min_seg = 0.50 if es_propio else 0.25
             min_t = None
             for (x1, y1), (x2, y2) in segs:
-                t = _ray_segment_dist(obs_x, obs_y, dx, dy, x1, y1, x2, y2)
+                t = _ray_segment_dist(obs_x, obs_y, dx, dy, x1, y1, x2, y2, t_min=t_min_seg)
                 if t is not None and t <= max_dist_m:
                     if min_t is None or t < min_t:
                         min_t = t
             if min_t is not None:
                 ang = math.degrees(math.atan2(z_top - obs_z, min_t))
+                if es_propio:
+                    max_eself = max(max_eself, ang)
                 if ang > max_eb:
                     max_eb = ang
                     best_hit = {
@@ -443,10 +697,12 @@ def calcular_horizonte_sombras_360(
                         "floors": bp["floors"],
                         "refcat": bp["refcat"],
                         "elev_deg": round(ang, 1),
+                        "es_sombra_propia": es_propio,
                     }
 
         elev_terrain.append(round(max_et, 2))
         elev_buildings.append(round(max_eb, 2))
+        elev_self.append(round(max_eself, 2))
         elev_total.append(round(max(max_et, max_eb), 2))
         hit_details.append(best_hit)
 
@@ -471,15 +727,20 @@ def calcular_horizonte_sombras_360(
             "obstaculo_dominante": dom,
         }
 
+    max_self_deg = round(max(elev_self), 1) if elev_self else 0.0
     return {
         "az_degs": az_degs,
         "elev_terrain": elev_terrain,
         "elev_buildings": elev_buildings,
+        "elev_self": elev_self,
         "elev_total": elev_total,
         "ce3x_vertices": verts,
         "poligonos_ce3x": poligonos_ce3x,
         "sectors": sectors,
-        "num_neighbor_parts": len(b_data),
+        "num_neighbor_parts": num_neighbor_parts,
+        "num_own_parts": num_own_parts,
+        "sombras_propias_detectadas": max_self_deg >= 2.0,
+        "max_elev_sombra_propia_deg": max_self_deg,
     }
 
 
@@ -673,6 +934,13 @@ def renderizar_carta_solar_ce3x_png(
         d.polygon([(px_az(AZ_MIN), gy1)] + b_pts + [(px_az(AZ_MAX), gy1)], fill=(*C_BLUE, 75))
         d.line(b_pts, fill=C_BLUE, width=2)
 
+    if profile.get("elev_self") and max(profile["elev_self"]) >= 2.0:
+        C_SELF = (196, 120, 32)
+        s_pts = [(px_az(a), py_el(e)) for a, e in zip(azs, profile["elev_self"]) if AZ_MIN <= a <= AZ_MAX]
+        if s_pts:
+            d.polygon([(px_az(AZ_MIN), gy1)] + s_pts + [(px_az(AZ_MAX), gy1)], fill=(*C_SELF, 95))
+            d.line(s_pts, fill=C_SELF, width=2)
+
     verts = profile["ce3x_vertices"]
     v_pts = [(px_az(a), py_el(e)) for a, e in verts]
     if len(v_pts) >= 2:
@@ -684,14 +952,16 @@ def renderizar_carta_solar_ce3x_png(
 
     d.rectangle([gx0, gy0, gx1, gy1], outline=C_DARK, width=2)
     ly, lx = cy1 - 32, gx0
-    for sw_c, ltxt in [
-        (C_BLUE, "Edificios colindantes (Catastro BU.BuildingPart)"),
-        (C_GREEN, "Relieve del terreno (MDT2 PNOA)"),
-        (C_RED, "Poligonal inyectada en CE3X (.cex)"),
-    ]:
+    leyenda = [
+        (C_BLUE, "Edificios colindantes (Catastro BU)"),
+        ((196, 120, 32), "Sombras propias edificio"),
+        (C_GREEN, "Relieve (MDT2 PNOA)"),
+        (C_RED, "Poligonal CE3X (.cex)"),
+    ]
+    for sw_c, ltxt in leyenda:
         d.rectangle([lx, ly + 2, lx + 18, ly + 14], fill=sw_c)
         d.text((lx + 24, ly), ltxt, fill=C_DARK, font=FSm)
-        lx += d.textlength(ltxt, font=FSm) + 52
+        lx += d.textlength(ltxt, font=FSm) + 34
 
     rx0, ry0, rx1, ry1 = 1348, 116, 1884, 1060
     d.rounded_rectangle([rx0, ry0, rx1, ry1], radius=10, fill=(255, 255, 255), outline=(212, 208, 200), width=2)
@@ -727,7 +997,8 @@ def renderizar_carta_solar_ce3x_png(
         d.text((rx1 - d.textlength(et_txt, font=FN) - 26, sy + 7), et_txt, fill=C_RED if sdata["elev_max_deg"] >= 20 else C_GREEN, font=FN)
         dom = sdata["obstaculo_dominante"]
         if dom:
-            sub = f"Obstáculo dominante: {dom['floors']} plantas · D={dom['dist_m']} m · ΔH={dom['rel_h_m']} m (α={dom['elev_deg']}°)"
+            etq_prop = " [PROPIA]" if dom.get("es_sombra_propia") else ""
+            sub = f"Obstáculo dominante{etq_prop}: {dom['floors']} plantas · D={dom['dist_m']} m · ΔH={dom['rel_h_m']} m (α={dom['elev_deg']}°)"
         else:
             sub = "Horizonte despejado (sin obstáculo cercano significativo)"
         d.text((rx0 + 26, sy + 32), sub, fill=C_MUTED, font=FSm)
@@ -744,28 +1015,19 @@ def renderizar_carta_solar_ce3x_png(
 # ==============================================================================
 # 6. ORQUESTADOR DE ALTO NIVEL DESDE REFERENCIA CATASTRAL
 # ==============================================================================
-def calcular_patron_sombras_real_desde_rc(
+def _cargar_entorno_3d_rc(
     referencia_catastral: str,
-    planta_observador: int = 1,
     altura_planta_m: float = 3.0,
     altura_peto_m: float = 1.0,
     radio_m: float = 150.0,
-    nombre_patron: str | None = None,
-    ruta_carta_solar_png: str | None = None,
-    tol_simplificacion_deg: float = 2.5,
     usar_cache: bool = True,
-) -> dict[str, Any]:
-    """
-    Calcula el patrón de sombras real completo (polígonos CE3X + matriz de 48 sectores
-    + carta solar PNG opcional) para cualquier referencia catastral en España.
-    Usa caché persistente SQLite (TTL 30 días) para el entorno 3D (Catastro BU + MDT2),
-    permitiendo recalcular múltiples plantas del mismo edificio en < 0,2 s.
-    """
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], list[str], bool]:
+    """Carga (con caché SQLite 30 días) coordenadas, MDT2 y cuerpos edificatorios WFS BU."""
     coords = refcat_a_coordenadas_oficiales(referencia_catastral, usar_cache=usar_cache)
     x_c, y_c = coords["x_utm"], coords["y_utm"]
     xmin, ymin, xmax, ymax = x_c - radio_m, y_c - radio_m, x_c + radio_m, y_c + radio_m
 
-    cache_key = f"{coords['refcat_14']}|r={int(round(radio_m))}|hp={altura_planta_m:.2f}|pt={altura_peto_m:.2f}"
+    cache_key = f"{coords['refcat_14']}|r={int(round(radio_m))}|hp={altura_planta_m:.2f}|pt={altura_peto_m:.2f}|v2"
     cache_hit = False
     cached_env = None
     if usar_cache:
@@ -804,33 +1066,87 @@ def calcular_patron_sombras_real_desde_rc(
                 {"mdt": _empaquetar_mdt_para_cache(mdt), "parts": parts, "fuentes": fuentes},
                 ttl_segundos=2592000.0,
             )
+    return coords, mdt, parts, fuentes, cache_hit
 
-    z_terreno = sample_mdt(mdt, x_c, y_c)
+
+def calcular_patron_sombras_real_desde_rc(
+    referencia_catastral: str,
+    planta_observador: int = 1,
+    altura_planta_m: float = 3.0,
+    altura_peto_m: float = 1.0,
+    radio_m: float = 150.0,
+    nombre_patron: str | None = None,
+    ruta_carta_solar_png: str | None = None,
+    tol_simplificacion_deg: float = 2.5,
+    usar_cache: bool = True,
+    fachada_observador: str = "Centro",
+    incluir_sombras_propias: bool = True,
+    punto_observador_utm: tuple[float, float] | None = None,
+) -> dict[str, Any]:
+    """
+    Calcula el patrón de sombras real completo (polígonos CE3X + matriz de 48 sectores
+    + carta solar PNG opcional) para cualquier referencia catastral en España.
+    - Posiciona el observador en la fachada real solicitada (`fachada_observador`:
+      'Centro', 'Norte', 'Sur', 'Este', 'Oeste', 'NE', 'NO', 'SE', 'SO', 'Patio_Norte', etc.)
+      a partir de la huella catastral `BU.BuildingPart`.
+    - Cuando `incluir_sombras_propias=True` (por defecto), contempla las sombras propias
+      arrojadas por alas en L/U, patios interiores, retranqueos y cuerpos más altos del mismo edificio.
+    """
+    coords, mdt, parts, fuentes, cache_hit = _cargar_entorno_3d_rc(
+        referencia_catastral=referencia_catastral,
+        altura_planta_m=altura_planta_m,
+        altura_peto_m=altura_peto_m,
+        radio_m=radio_m,
+        usar_cache=usar_cache,
+    )
+    x_c, y_c = coords["x_utm"], coords["y_utm"]
+
+    obs_info = resolver_punto_observador_fachada(
+        x_centro=x_c,
+        y_centro=y_c,
+        building_parts=parts,
+        refcat_14=coords["refcat_14"],
+        fachada_observador=fachada_observador,
+        planta_observador=planta_observador,
+    )
+    if punto_observador_utm is not None:
+        obs_x, obs_y = float(punto_observador_utm[0]), float(punto_observador_utm[1])
+    else:
+        obs_x, obs_y = obs_info["obs_x"], obs_info["obs_y"]
+
+    z_terreno = sample_mdt(mdt, obs_x, obs_y)
     altura_obs_sobre_rasante = max(1.5, (max(0, planta_observador) + 0.5) * altura_planta_m)
     obs_z = z_terreno + altura_obs_sobre_rasante
 
     profile = calcular_horizonte_sombras_360(
-        obs_x=x_c,
-        obs_y=y_c,
+        obs_x=obs_x,
+        obs_y=obs_y,
         obs_z=obs_z,
         mdt=mdt,
         building_parts=parts,
         exclude_refcat=coords["refcat_14"],
         max_dist_m=radio_m,
         tol_simplificacion_deg=tol_simplificacion_deg,
+        incluir_sombras_propias=incluir_sombras_propias,
+        facade_normal=obs_info["facade_normal"],
     )
 
     poligonos = profile["poligonos_ce3x"]
     matriz_48 = calcular_matriz_48_sectores_ce3x(poligonos, es_canarias=coords["es_canarias"])
-    nom_pat = (nombre_patron or f"Entorno Real {coords['refcat_14'][:7]} P{planta_observador}").strip()
+    suf_fach = "" if obs_info["fachada"] == "Centro" else f" {obs_info['fachada']}"
+    nom_pat = (nombre_patron or f"Sombras {coords['refcat_14'][:7]} P{planta_observador}{suf_fach}").strip()
 
     png_generado = None
     if ruta_carta_solar_png:
-        desc_obs = f"Observador: Planta {planta_observador} (+{altura_obs_sobre_rasante:.1f} m s/rasante, Z={obs_z:.1f} m) · Radio {int(radio_m)} m"
+        prop_txt = "con sombras propias" if incluir_sombras_propias else "sin sombras propias"
+        desc_obs = (
+            f"Fachada {obs_info['fachada']} · Planta {planta_observador} "
+            f"(+{altura_obs_sobre_rasante:.1f} m s/rasante, Z={obs_z:.1f} m) · Radio {int(radio_m)} m · {prop_txt}"
+        )
         png_generado = renderizar_carta_solar_ce3x_png(
             profile=profile,
             lat_deg=coords["latitud"],
-            titulo_ubicacion=f"{coords['refcat_14']} ({coords['direccion']})",
+            titulo_ubicacion=f"{coords['refcat_14']} — {obs_info['fachada']} ({coords['direccion']})",
             desc_observador=desc_obs,
             ruta_png=ruta_carta_solar_png,
         )
@@ -844,10 +1160,18 @@ def calcular_patron_sombras_real_desde_rc(
         "longitud": coords["longitud"],
         "epsg_utm": coords["epsg_utm"],
         "es_canarias": coords["es_canarias"],
+        "fachada_observador": obs_info["fachada"],
+        "observador_utm": [round(obs_x, 2), round(obs_y, 2)],
+        "normal_fachada": list(obs_info["facade_normal"]) if obs_info["facade_normal"] else None,
+        "resuelto_en_huella_catastral": obs_info["resuelto_en_huella"],
+        "incluye_sombras_propias": incluir_sombras_propias,
+        "sombras_propias_detectadas": profile["sombras_propias_detectadas"],
+        "max_elev_sombra_propia_deg": profile["max_elev_sombra_propia_deg"],
         "cota_terreno_m": round(z_terreno, 2),
         "altura_observador_sobre_rasante_m": round(altura_obs_sobre_rasante, 2),
         "cota_observador_m": round(obs_z, 2),
         "num_edificios_vecinos": profile["num_neighbor_parts"],
+        "num_cuerpos_propios": profile["num_own_parts"],
         "fuentes_utilizadas": fuentes,
         "patron_ce3x": {
             "nombre": nom_pat,
@@ -861,4 +1185,62 @@ def calcular_patron_sombras_real_desde_rc(
         },
         "resumen_sectores": profile["sectors"],
         "carta_solar_png": png_generado,
+    }
+
+
+def calcular_patrones_sombras_por_fachadas_desde_rc(
+    referencia_catastral: str,
+    fachadas: list[str],
+    planta_observador: int = 1,
+    altura_planta_m: float = 3.0,
+    altura_peto_m: float = 1.0,
+    radio_m: float = 150.0,
+    prefijo_nombre: str | None = None,
+    directorio_cartas_png: str | None = None,
+    tol_simplificacion_deg: float = 2.5,
+    incluir_sombras_propias: bool = True,
+    usar_cache: bool = True,
+) -> dict[str, Any]:
+    """
+    Calcula en una sola pasada (reutilizando la descarga 3D Catastro + MDT2) un patrón de sombras
+    específico con sombras propias para cada fachada indicada (ej. ['Oeste', 'Norte', 'Patio_Sur']).
+    """
+    resultados: list[dict[str, Any]] = []
+    patrones_para_cex: list[dict[str, Any]] = []
+    for fach in fachadas:
+        fach_clean = str(fach).strip()
+        if not fach_clean:
+            continue
+        nom = f"{prefijo_nombre} {fach_clean}".strip() if prefijo_nombre else None
+        ruta_png = None
+        if directorio_cartas_png:
+            slug = re.sub(r"[^A-Za-z0-9_\-]+", "_", fach_clean)
+            ruta_png = os.path.join(
+                directorio_cartas_png,
+                f"Carta_Solar_{referencia_catastral.strip().upper()[:14]}_P{planta_observador}_{slug}.png",
+            )
+        res = calcular_patron_sombras_real_desde_rc(
+            referencia_catastral=referencia_catastral,
+            planta_observador=planta_observador,
+            altura_planta_m=altura_planta_m,
+            altura_peto_m=altura_peto_m,
+            radio_m=radio_m,
+            nombre_patron=nom,
+            ruta_carta_solar_png=ruta_png,
+            tol_simplificacion_deg=tol_simplificacion_deg,
+            usar_cache=usar_cache,
+            fachada_observador=fach_clean,
+            incluir_sombras_propias=incluir_sombras_propias,
+        )
+        resultados.append(res)
+        patrones_para_cex.append(res["patron_ce3x"])
+
+    return {
+        "valido": True,
+        "referencia_catastral": referencia_catastral.strip().upper()[:14],
+        "planta_observador": planta_observador,
+        "incluir_sombras_propias": incluir_sombras_propias,
+        "num_fachadas_calculadas": len(resultados),
+        "fachadas": resultados,
+        "patrones_ce3x": patrones_para_cex,
     }

@@ -15,6 +15,7 @@ PROFILE_PATH = os.path.join(os.path.expanduser("~"), ".ce3x_mcp_perfil_tecnico.j
 DEFAULT_PROFILE = {
     "nombre_tecnico": "Técnico Certificador Colegiado",
     "nif_tecnico": "00000000T",
+    "cif_empresa": "",
     "titulacion": "Arquitectura técnica o aparejadores",
     "colegio_profesional": "Colegio Oficial Profesional",
     "numero_colegiado": "",
@@ -108,10 +109,11 @@ def extraer_perfil_tecnico_de_texto(texto: str) -> dict[str, Any] | None:
 def guardar_perfil_tecnico(
     nombre_tecnico: str,
     nif_tecnico: str,
-    titulacion: str = "Arquitecto Técnico",
+    titulacion: str = "Arquitectura técnica o aparejadores",
     colegio_profesional: str | None = None,
     numero_colegiado: str | None = None,
     razon_social: str | None = None,
+    cif_empresa: str | None = None,
     domicilio: str | None = None,
     municipio: str | None = None,
     provincia: str | None = None,
@@ -125,6 +127,7 @@ def guardar_perfil_tecnico(
     perfil = {
         "nombre_tecnico": nombre_tecnico,
         "nif_tecnico": nif_tecnico,
+        "cif_empresa": (cif_empresa or "").strip(),
         "titulacion": titulacion,
         "colegio_profesional": colegio_profesional or "Colegio Oficial correspondiente",
         "numero_colegiado": numero_colegiado or "",
