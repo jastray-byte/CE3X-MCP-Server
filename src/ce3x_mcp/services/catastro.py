@@ -4,9 +4,9 @@ Extrae datos reales y fidedignos de localización, año de construcción, superf
 y unidades de uso sin inventar datos ni depender de supuestos heurísticos.
 """
 
-import xml.etree.ElementTree as ET
 from typing import Any
 
+import defusedxml.ElementTree as ET
 import requests
 
 CATASTRO_BASE_URL = "http://ovc.catastro.meh.es/ovcservweb/ovcswlocalizacionrc/ovccallejero.asmx"

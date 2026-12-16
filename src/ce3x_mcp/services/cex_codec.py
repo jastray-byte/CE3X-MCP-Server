@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ce3x_mcp.services.envelope_codec import (
+    AsciiStr,
     construir_obj4_envolvente_ce3x,
     dumps_ce3x_p0,
 )
@@ -26,6 +27,12 @@ from ce3x_mcp.services.project_header_codec import (
     construir_obj3_datos_generales,
     descargar_plano_situacion_pnoa_b64,
     imagen_archivo_a_b64_ce3x,
+    normalizar_grado_proteccion_ce3x,
+    normalizar_masa_particiones_ce3x,
+    normalizar_tipo_edificio_ce3x,
+    normalizar_titulacion_ce3x,
+    normalizar_uso_edificio_ce3x,
+    normativa_por_ano_ce3x,
 )
 from ce3x_mcp.services.technician_profile import obtener_perfil_tecnico
 
@@ -50,8 +57,8 @@ PROVINCIAS_CE3X = {
     "ALMERIA": "Almería",
     "ALMERÍA": "Almería",
     "ASTURIAS": "Asturias",
-    "AVILA": "Ávila ",
-    "ÁVILA": "Ávila ",
+    "AVILA": "Ávila",
+    "ÁVILA": "Ávila",
     "BADAJOZ": "Badajoz",
     "BARCELONA": "Barcelona",
     "BURGOS": "Burgos",
@@ -91,7 +98,7 @@ PROVINCIAS_CE3X = {
     "LERIDA": "Lleida",
     "LÉRIDA": "Lleida",
     "LUGO": "Lugo",
-    "MADRID": "Madrid ",
+    "MADRID": "Madrid",
     "MALAGA": "Málaga",
     "MÁLAGA": "Málaga",
     "MELILLA": "Melilla",
@@ -779,7 +786,15 @@ def inyectar_envolvente_en_cex(
 
     chunks, usa_crlf = localizar_objetos_top_level_cex(raw)
 
-    # Leer patrones de sombra disponibles en OBJ 11 para garantizar integridad de wx.Choice
+    # Leer zona climática desde OBJ 3[4] y patrones de sombra en OBJ 11
+    zona_climatica = "C1"
+    try:
+        obj3_cur = pickle.loads(chunks[2], encoding="latin1")  # nosec B301
+        if isinstance(obj3_cur, list) and len(obj3_cur) > 4 and str(obj3_cur[4]).strip():
+            zona_climatica = str(obj3_cur[4]).strip().upper()
+    except Exception:
+        pass
+
     obj11_disponibles: list[str] = ["Sin patrón"]
     try:
         obj11_loaded = pickle.loads(chunks[10], encoding="latin1")  # nosec B301
@@ -795,6 +810,7 @@ def inyectar_envolvente_en_cex(
         generar_pt_automaticos=generar_pt_automaticos,
         ano_construccion=ano_construccion,
         patrones_disponibles=obj11_disponibles,
+        zona_climatica=zona_climatica,
     )
 
     chunks[3] = dumps_ce3x_p0(obj4_nuevo, crlf=False)
@@ -1086,5 +1102,301 @@ def leer_datos_proyecto_de_cex(ruta_cex: str) -> dict[str, Any]:
         },
     }
 
+
+def _fmt_cex_num(val: float, decimales: int = 2) -> str:
+    txt = f"{float(val):.{decimales}f}"
+    if "." in txt:
+        txt = txt.rstrip("0").rstrip(".")
+    return txt if txt else "0"
+
+
+def _sincronizar_superficie_equipos_obj5(chunk_obj5_lf: bytes, sup_anterior: float | None, sup_nueva: float) -> bytes:
+    """Actualiza en OBJ 5 las coberturas que cubrían el 100 % de la superficie útil anterior."""
+    try:
+        obj5 = pickle.loads(chunk_obj5_lf, encoding="latin1")  # nosec B301
+    except Exception:
+        return chunk_obj5_lf
+    if not isinstance(obj5, list):
+        return chunk_obj5_lf
+    sup_nueva_str = _fmt_cex_num(sup_nueva, 2)
+    modificado = False
+    for blk in obj5[:6]:
+        if not isinstance(blk, list):
+            continue
+        for eq in blk:
+            if not (isinstance(eq, list) and len(eq) > 5 and isinstance(eq[5], list)):
+                continue
+            for pair in eq[5]:
+                if isinstance(pair, list) and len(pair) >= 2:
+                    pct_txt = str(pair[1]).strip().replace(",", ".")
+                    try:
+                        pct_val = float(pct_txt)
+                    except ValueError:
+                        pct_val = -1.0
+                    if abs(pct_val - 100.0) <= 0.1:
+                        pair[0] = sup_nueva_str
+                        modificado = True
+                    elif sup_anterior is not None and sup_anterior > 0:
+                        try:
+                            s_old = float(str(pair[0]).strip().replace(",", "."))
+                            if abs(s_old - sup_anterior) <= 0.05:
+                                pair[0] = sup_nueva_str
+                                modificado = True
+                        except ValueError:
+                            pass
+    return dumps_ce3x_p0(obj5, crlf=False) if modificado else chunk_obj5_lf
+
+
+def actualizar_datos_proyecto_de_cex(
+    ruta_cex_entrada: str,
+    ruta_cex_salida: str | None = None,
+    nombre_edificio: str | None = None,
+    direccion: str | None = None,
+    municipio: str | None = None,
+    provincia: str | None = None,
+    codigo_postal: str | None = None,
+    referencia_catastral: str | list[str] | None = None,
+    nombre_cliente: str | None = None,
+    contacto_cliente: str | None = None,
+    direccion_cliente: str | None = None,
+    municipio_cliente: str | None = None,
+    provincia_cliente: str | None = None,
+    codigo_postal_cliente: str | None = None,
+    telefono_cliente: str | None = None,
+    email_cliente: str | None = None,
+    limpiar_datos_cliente: bool = False,
+    aplicar_perfil_tecnico: bool = False,
+    grado_proteccion: str | None = None,
+    uso_edificio: str | None = None,
+    ano_construccion: int | None = None,
+    tipo_edificio: str | None = None,
+    zona_climatica: str | None = None,
+    superficie_util_m2: float | None = None,
+    altura_libre_m: float | None = None,
+    numero_plantas_habitables: int | None = None,
+    plantas_sobre_rasante: int | None = None,
+    plantas_bajo_rasante: int | None = None,
+    numero_viviendas: int | None = None,
+    demanda_acs_l_dia: float | None = None,
+    masa_particiones: str | None = None,
+    ventilacion_ren_h: float | None = None,
+    superficie_calculo_cte_m2: float | None = None,
+    ruta_imagen_edificio: str | None = None,
+    ruta_plano_situacion: str | None = None,
+    generar_plano_pnoa: bool = False,
+    normativa_forzada: str | None = None,
+    sincronizar_superficie_obj5: bool = True,
+    crear_backup: bool = True,
+) -> dict[str, Any]:
+    """
+    Actualiza selectivamente OBJ 2 (Datos Administrativos) y OBJ 3 (Datos Generales) en cualquier
+    archivo nativo .cex de CE3X v3.2 preservando intactos la envolvente (OBJ 4), instalaciones (OBJ 5)
+    y demás objetos del proyecto.
+    """
+    if not os.path.exists(ruta_cex_entrada):
+        raise FileNotFoundError(f"Archivo .cex de entrada no encontrado: {ruta_cex_entrada}")
+
+    with open(ruta_cex_entrada, "rb") as f:
+        raw = f.read()
+
+    chunks, usa_crlf = localizar_objetos_top_level_cex(raw)
+    obj2 = list(pickle.loads(chunks[1], encoding="latin1"))  # nosec B301
+    obj3 = list(pickle.loads(chunks[2], encoding="latin1"))  # nosec B301
+
+    while len(obj2) < 29:
+        obj2.append([] if len(obj2) == 27 else "")
+    while len(obj3) < 26:
+        obj3.append("")
+
+    # --- OBJ 2: Datos Administrativos ---
+    if nombre_edificio is not None:
+        obj2[0] = str(nombre_edificio).strip()
+    if direccion is not None:
+        obj2[1] = str(direccion).strip()
+
+    prov_actual = str(obj2[3] or "A Coruña")
+    if provincia is not None:
+        prov_actual = normalizar_provincia_ce3x(provincia)
+        obj2[3] = prov_actual
+        obj3[2] = prov_actual
+
+    if municipio is not None:
+        mun_raw = str(municipio).strip()
+        loc_norm = normalizar_localidad_ce3x(mun_raw, prov_actual)
+        obj2[2] = loc_norm
+        obj2[4] = mun_raw if loc_norm == "Otro" else ""
+        obj3[3] = loc_norm
+        obj3[21] = mun_raw if loc_norm == "Otro" else ""
+
+    if codigo_postal is not None:
+        obj2[14] = str(codigo_postal).strip()
+
+    if referencia_catastral is not None:
+        if isinstance(referencia_catastral, list):
+            rcs = [str(r).strip().upper() for r in referencia_catastral if str(r).strip()]
+        else:
+            rc_s = str(referencia_catastral).strip().upper()
+            rcs = [rc_s] if rc_s else [""]
+        obj2[15] = rcs
+
+    if limpiar_datos_cliente:
+        for idx_cli in (5, 6, 7, 8, 9, 16, 17, 18):
+            obj2[idx_cli] = ""
+
+    if nombre_cliente is not None:
+        obj2[5] = str(nombre_cliente).strip()
+    if contacto_cliente is not None:
+        obj2[6] = str(contacto_cliente).strip()
+    if direccion_cliente is not None:
+        obj2[7] = str(direccion_cliente).strip()
+    if telefono_cliente is not None:
+        obj2[8] = str(telefono_cliente).strip()
+    if email_cliente is not None:
+        obj2[9] = str(email_cliente).strip()
+    if municipio_cliente is not None:
+        obj2[16] = str(municipio_cliente).strip()
+    if provincia_cliente is not None:
+        obj2[17] = normalizar_provincia_ce3x(provincia_cliente) if provincia_cliente.strip() else ""
+    if codigo_postal_cliente is not None:
+        obj2[18] = str(codigo_postal_cliente).strip()
+
+    if aplicar_perfil_tecnico:
+        perfil = obtener_perfil_tecnico()
+        if perfil.get("nombre_tecnico"):
+            obj2[10] = str(perfil["nombre_tecnico"]).strip()
+        if perfil.get("razon_social"):
+            obj2[11] = str(perfil["razon_social"]).strip()
+        if perfil.get("telefono"):
+            obj2[12] = str(perfil["telefono"]).strip()
+        if perfil.get("email"):
+            obj2[13] = str(perfil["email"]).strip()
+        if perfil.get("nif_tecnico") or perfil.get("nif"):
+            obj2[19] = str(perfil.get("nif_tecnico") or perfil.get("nif")).strip()
+        if perfil.get("cif_empresa"):
+            obj2[20] = str(perfil["cif_empresa"]).strip()
+        if perfil.get("domicilio"):
+            obj2[21] = str(perfil["domicilio"]).strip()
+        if perfil.get("provincia"):
+            obj2[22] = normalizar_provincia_ce3x(str(perfil["provincia"]))
+        if perfil.get("municipio"):
+            obj2[23] = str(perfil["municipio"]).strip()
+        if perfil.get("codigo_postal"):
+            obj2[24] = str(perfil["codigo_postal"]).strip()
+        if perfil.get("titulacion"):
+            obj2[25] = normalizar_titulacion_ce3x(str(perfil["titulacion"]))
+
+    if grado_proteccion is not None:
+        obj2[26] = normalizar_grado_proteccion_ce3x(grado_proteccion)
+    if uso_edificio is not None:
+        obj2[28] = normalizar_uso_edificio_ce3x(uso_edificio, tipo_edificio or str(obj3[1] or "Vivienda Individual"))
+
+    # --- OBJ 3: Datos Generales ---
+    if ano_construccion is not None:
+        obj3[19] = str(int(ano_construccion))
+        if normativa_forzada is None:
+            obj3[0] = normativa_por_ano_ce3x(int(ano_construccion))
+    if normativa_forzada is not None:
+        obj3[0] = str(normativa_forzada).strip()
+
+    if tipo_edificio is not None:
+        obj3[1] = normalizar_tipo_edificio_ce3x(tipo_edificio)
+    if zona_climatica is not None:
+        obj3[4] = str(zona_climatica).strip().upper()
+
+    sup_anterior: float | None = None
+    try:
+        sup_anterior = float(str(obj3[6]).strip().replace(",", "."))
+    except Exception:
+        sup_anterior = None
+
+    if superficie_util_m2 is not None:
+        sup_u = max(1.0, float(superficie_util_m2))
+        sup_u_str = _fmt_cex_num(sup_u, 2)
+        era_igual_cte = str(obj3[22]).strip() == str(obj3[6]).strip()
+        obj3[6] = sup_u_str
+        if superficie_calculo_cte_m2 is None and (era_igual_cte or not str(obj3[22]).strip()):
+            obj3[22] = sup_u_str
+        if sincronizar_superficie_obj5 and len(chunks) > 4:
+            chunks[4] = _sincronizar_superficie_equipos_obj5(chunks[4], sup_anterior, sup_u)
+
+    if superficie_calculo_cte_m2 is not None:
+        obj3[22] = _fmt_cex_num(max(1.0, float(superficie_calculo_cte_m2)), 2)
+
+    if altura_libre_m is not None:
+        obj3[7] = _fmt_cex_num(max(1.5, float(altura_libre_m)), 2)
+    if numero_plantas_habitables is not None:
+        obj3[8] = str(max(1, int(numero_plantas_habitables)))
+    if demanda_acs_l_dia is not None:
+        obj3[9] = _fmt_cex_num(max(0.0, float(demanda_acs_l_dia)), 1)
+    if masa_particiones is not None:
+        obj3[10] = normalizar_masa_particiones_ce3x(masa_particiones)
+    if ventilacion_ren_h is not None:
+        obj3[16] = _fmt_cex_num(max(0.0, float(ventilacion_ren_h)), 2)
+    if numero_viviendas is not None:
+        obj3[23] = str(max(1, int(numero_viviendas)))
+    if plantas_bajo_rasante is not None:
+        obj3[24] = str(max(0, int(plantas_bajo_rasante)))
+    if plantas_sobre_rasante is not None:
+        obj3[25] = str(max(1, int(plantas_sobre_rasante)))
+
+    # Imágenes (deben mantenerse como AsciiStr para serializar como S'...' en pickle protocolo 0)
+    obj3[15] = AsciiStr(str(obj3[15] or "W"))
+    if ruta_imagen_edificio:
+        obj3[17] = AsciiStr(imagen_archivo_a_b64_ce3x(ruta_imagen_edificio))
+    else:
+        obj3[17] = AsciiStr(str(obj3[17] or ""))
+
+    if ruta_plano_situacion:
+        obj3[18] = AsciiStr(imagen_archivo_a_b64_ce3x(ruta_plano_situacion, alto_px=134, ancho_max_px=240))
+    elif generar_plano_pnoa:
+        rcs_act = obj2[15] if isinstance(obj2[15], list) else []
+        rc_prim = str(rcs_act[0]).strip() if rcs_act else ""
+        if len(rc_prim) >= 14:
+            pnoa_b64 = descargar_plano_situacion_pnoa_b64(rc_prim)
+            obj3[18] = AsciiStr(pnoa_b64 or str(obj3[18] or ""))
+        else:
+            obj3[18] = AsciiStr(str(obj3[18] or ""))
+    else:
+        obj3[18] = AsciiStr(str(obj3[18] or ""))
+
+    chunks[1] = dumps_ce3x_p0(obj2, crlf=False)
+    chunks[2] = dumps_ce3x_p0(obj3, crlf=False)
+
+    nuevo_lf = b"".join(chunks)
+    nuevo_raw = nuevo_lf.replace(b"\n", b"\r\n") if usa_crlf else nuevo_lf
+
+    destino = ruta_cex_salida or ruta_cex_entrada
+    backup_path = None
+    if crear_backup and os.path.abspath(destino) == os.path.abspath(ruta_cex_entrada):
+        backup_path = ruta_cex_entrada + ".bak"
+        shutil.copy2(ruta_cex_entrada, backup_path)
+
+    os.makedirs(os.path.dirname(os.path.abspath(destino)), exist_ok=True)
+    with open(destino, "wb") as f:
+        f.write(nuevo_raw)
+
+    with open(destino, "rb") as f:
+        raw_check = f.read()
+    chunks_check, _ = localizar_objetos_top_level_cex(raw_check)
+    u_check = _CE3XSafeUnpickler(io.BytesIO(raw_check.replace(b"\r\n", b"\n")), encoding="latin1")
+    num_cargados = 0
+    while True:
+        try:
+            u_check.load()
+            num_cargados += 1
+        except EOFError:
+            break
+    if num_cargados != len(chunks_check):
+        raise RuntimeError(f"Error de verificación tras actualizar OBJ 2/OBJ 3: cargados {num_cargados}/{len(chunks_check)} objetos.")
+
+    res = leer_datos_proyecto_de_cex(destino)
+    res["archivo_cex_salida"] = os.path.abspath(destino)
+    res["archivo_backup"] = os.path.abspath(backup_path) if backup_path else None
+    res["objetos_pickle_verificados"] = num_cargados
+    res["verificacion_pickle_p0_latin1"] = "OK"
+    return res
+
+
+from ce3x_mcp.services.cex_auditor import auditar_coherencia_de_cex  # noqa: F401
 
 guardar_fichero_cex_basico = guardar_fichero_cex_completo

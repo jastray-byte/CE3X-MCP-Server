@@ -14,8 +14,14 @@ PALABRAS_ESTANCIA = [
 # Espacios exteriores o no habitables que NO computan como superficie útil habitable en CE3X
 PALABRAS_NO_HABITABLES = [
     "terraza", "tendedero", "balcón", "balcon", "patio", "porche", "garaje",
-    "trastero", "galería abierta", "galeria abierta"
+    "trastero", "galería abierta", "galeria abierta", "escalera", "portal", "soportal"
 ]
+
+_RE_ALTURA_PDF = re.compile(
+    r"(?:altura\s*(?:libre)?\s*(?:de\s*planta)?|h\.?\s*l\.?|h)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*m?\b",
+    re.IGNORECASE,
+)
+_RE_DORMITORIO_PDF = re.compile(r"\b(?:dormitorio|hab\.?|habitaci[oó]n)\b", re.IGNORECASE)
 
 def analizar_plano_distribucion_pdf(pdf_path: str) -> dict[str, Any]:
     """
@@ -33,6 +39,8 @@ def analizar_plano_distribucion_pdf(pdf_path: str) -> dict[str, Any]:
     estancias_detectadas: list[dict[str, Any]] = []
     espacios_excluidos: list[dict[str, Any]] = []
     ventanas_detectadas: list[dict[str, Any]] = []
+    alturas_detectadas: list[float] = []
+    dormitorios_detectados: list[str] = []
     textos_completos: list[str] = []
     
     # Expresiones regulares para cazar recintos y superficies
@@ -48,13 +56,23 @@ def analizar_plano_distribucion_pdf(pdf_path: str) -> dict[str, Any]:
             textos_completos.append(text)
             lineas = [l.strip() for l in text.split('\n') if l.strip()]
             
-            # 1. Buscar estancias habitables vs espacios excluidos no habitables
+            # 1. Buscar estancias habitables vs espacios excluidos no habitables y alturas libres
             for i, linea in enumerate(lineas):
+                for mh in _RE_ALTURA_PDF.finditer(linea):
+                    try:
+                        hv = float(mh.group(1).replace(",", "."))
+                        if 1.8 <= hv <= 6.0:
+                            alturas_detectadas.append(round(hv, 2))
+                    except ValueError:
+                        pass
+
                 linea_lower = linea.lower()
                 es_excluido = any(p in linea_lower for p in PALABRAS_NO_HABITABLES)
                 es_habitable = (not es_excluido) and any(p in linea_lower for p in PALABRAS_ESTANCIA)
                 if not (es_excluido or es_habitable):
                     continue
+                if es_habitable and _RE_DORMITORIO_PDF.search(linea):
+                    dormitorios_detectados.append(linea)
 
                 area = 0.0
                 match_sup = regex_superficie.search(linea)
@@ -114,13 +132,20 @@ def analizar_plano_distribucion_pdf(pdf_path: str) -> dict[str, Any]:
             estancias_unicas.append(est)
             
     superficie_util_total = sum(e["superficie_m2"] for e in estancias_unicas if e["superficie_m2"] > 0)
-    
+    alturas_unicas = sorted(set(alturas_detectadas))
+    altura_libre_m = round(sum(alturas_unicas) / len(alturas_unicas), 2) if alturas_unicas else None
+    dormitorios_unicos = sorted({d.lower(): d for d in dormitorios_detectados}.values())
+
     return {
         "valido": True,
         "paginas_analizadas": len(doc),
         "num_estancias_detectadas": len(estancias_unicas),
         "estancias": estancias_unicas,
         "superficie_util_total_detectada_m2": round(superficie_util_total, 2),
+        "altura_libre_m": altura_libre_m,
+        "alturas_detectadas_m": alturas_unicas,
+        "numero_dormitorios": len(dormitorios_unicos),
+        "dormitorios_detectados": dormitorios_unicos,
         "espacios_excluidos_no_habitables": espacios_excluidos,
         "num_ventanas_detectadas": len(ventanas_detectadas),
         "ventanas": ventanas_detectadas

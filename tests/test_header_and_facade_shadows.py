@@ -259,3 +259,190 @@ def test_resolver_observador_patio_interior_y_fachada_exterior():
     )
     assert prof_patio["sombras_propias_detectadas"] is True
     assert prof_patio["sectors"]["Sur (-22° a +22°)"]["elev_max_deg"] > 35.0
+
+
+def test_imagen_exif_transpose_vertical(tmp_path):
+    """Verifica que imagen_archivo_a_b64_ce3x corrige la orientación EXIF (Orientation=6 -> vertical)."""
+    import base64
+    import io
+    from PIL import Image
+
+    from ce3x_mcp.services.project_header_codec import imagen_archivo_a_b64_ce3x
+
+    img_path = tmp_path / "fachada_movil.jpg"
+    im = Image.new("RGB", (400, 200), (20, 80, 120))
+    exif = Image.Exif()
+    exif[274] = 6  # Rotate 90 CW / 270 CCW to become 200x400 portrait
+    im.save(img_path, format="JPEG", exif=exif.tobytes())
+
+    b64 = imagen_archivo_a_b64_ce3x(str(img_path))
+    raw_png = base64.b64decode(b64)
+    with Image.open(io.BytesIO(raw_png)) as out_im:
+        w, h = out_im.size
+    assert h == 134
+    assert w < h  # Tras exif_transpose debe ser vertical (w < h)
+
+
+def test_actualizar_datos_proyecto_en_cex_preserva_envolvente_e_instalaciones(tmp_path):
+    """Verifica actualización quirúrgica de OBJ 2/OBJ 3 y sincronización de superficie en OBJ 5."""
+    from PIL import Image
+
+    from ce3x_mcp.server import actualizar_datos_proyecto_en_cex
+    from ce3x_mcp.services.cex_codec import (
+        guardar_fichero_cex_completo,
+        leer_envolvente_de_cex,
+        leer_instalaciones_de_cex,
+    )
+
+    cex_orig = tmp_path / "base_1d.cex"
+    cex_clon = tmp_path / "clon_3d.cex"
+    foto_path = tmp_path / "fachada.jpg"
+    Image.new("RGB", (300, 200), (100, 140, 80)).save(foto_path, format="JPEG")
+
+    guardar_fichero_cex_completo(
+        ruta_salida=str(cex_orig),
+        nombre_edificio="Vivienda 1D",
+        direccion="Calle Mayor 10 - 1D",
+        municipio="A Coruña",
+        provincia="A Coruña",
+        codigo_postal="15002",
+        ano_construccion=1937,
+        superficie_util=60.0,
+        altura_libre=2.90,
+        referencia_catastral="1234567NJ4083S0001AA",
+        nombre_cliente="Cliente Anterior",
+        telefono_cliente="600111222",
+        email_cliente="anterior@example.com",
+        ventilacion_ren_h=0.41,
+        demanda_acs_l_dia=84.0,
+        generar_plano_pnoa=False,
+        opacos=[{"nombre": "Fachada Sur", "tipo": "Fachada", "orientacion": "Sur", "superficie_m2": 12.0}],
+        instalaciones=[{"nombre": "Termo", "tipo_servicio": "ACS", "tecnologia": "Efecto Joule", "vector_energetico": "Electricidad", "rendimiento_estacional": 1.0}],
+    )
+
+    res = actualizar_datos_proyecto_en_cex(
+        ruta_cex_entrada=str(cex_orig),
+        ruta_cex_salida=str(cex_clon),
+        nombre_edificio="Vivienda 3D",
+        direccion="Calle Mayor 10 - 3D",
+        referencia_catastral="1234567NJ4083S0007BB",
+        limpiar_datos_cliente=True,
+        superficie_util_m2=55.92,
+        altura_libre_m=2.50,
+        ventilacion_ren_h=0.36,
+        demanda_acs_l_dia=42.0,
+        ruta_imagen_edificio=str(foto_path),
+    )
+
+    assert res["valido"] is True
+    assert res["datos_administrativos"]["nombre_edificio"] == "Vivienda 3D"
+    assert res["datos_administrativos"]["referencias_catastrales"] == ["1234567NJ4083S0007BB"]
+    assert res["datos_administrativos"]["nombre_cliente"] == ""
+    assert res["datos_generales"]["superficie_util_m2"] == "55.92"
+    assert res["datos_generales"]["altura_libre_m"] == "2.5"
+    assert res["datos_generales"]["ventilacion_ren_h"] == "0.36"
+    assert res["datos_generales"]["demanda_acs_l_dia"] == "42"
+    assert res["datos_generales"]["imagen_edificio_b64_len"] > 100
+
+    env = leer_envolvente_de_cex(str(cex_clon))
+    assert env["num_cerramientos_opacos"] == 1
+    assert env["opacos"][0]["nombre"] == "Fachada Sur"
+
+    inst = leer_instalaciones_de_cex(str(cex_clon))
+    assert inst["num_equipos_termicos"] == 1
+    assert inst["equipos"][0]["cobertura_m2_pct"]["acs"] == ["55.92", "100"]
+
+
+def test_reportar_progreso_seguro_en_hilo_anyio():
+    """Verifica que reportar_progreso_seguro despacha desde hilo trabajador anyio sin asyncio.run."""
+    import anyio
+    from ce3x_mcp.server import reportar_progreso_seguro
+
+    events = []
+
+    class FakeFastMCPContext:
+        session = object()
+
+        async def report_progress(self, progress, total, message):
+            await anyio.sleep(0)
+            events.append((progress, total, message))
+
+    ctx = FakeFastMCPContext()
+
+    async def runner():
+        await anyio.to_thread.run_sync(reportar_progreso_seguro, ctx, 40, 100, "En hilo anyio")
+
+    anyio.run(runner)
+    assert events == [(40, 100, "En hilo anyio")]
+
+
+def test_tablas_u_oficiales_ce3x_y_auditoria_coherencia(tmp_path):
+    """Verifica tablas U/masa oficiales de CE3X v3.2 por banda/zona y la auditoría de coherencia."""
+    from PIL import Image
+
+    from ce3x_mcp.server import auditar_coherencia_cex
+    from ce3x_mcp.services.cex_codec import CANONICAL_TEMPLATE_PATH, guardar_fichero_cex_completo
+    from ce3x_mcp.services.envelope_codec import obtener_u_masa_defecto_ce3x
+
+    # 1. Tablas oficiales Manual Fundamentos Técnicos CE3X v3.2
+    assert obtener_u_masa_defecto_ce3x(1937, "Fachada", "C1") == (2.38, 168.0)
+    assert obtener_u_masa_defecto_ce3x(1937, "Cubierta", "C1", "Cubierta plana") == (2.17, 344.0)
+    assert obtener_u_masa_defecto_ce3x(1937, "Cubierta", "C1", "Cubierta inclinada") == (2.63, 180.0)
+    assert obtener_u_masa_defecto_ce3x(1937, "Suelo", "C1", "aire") == (2.50, 50.0)
+    assert obtener_u_masa_defecto_ce3x(1995, "Fachada", "C1") == (1.60, 200.0)
+    assert obtener_u_masa_defecto_ce3x(1995, "Fachada", "D1") == (1.40, 200.0)
+    assert obtener_u_masa_defecto_ce3x(2010, "Fachada", "C1") == (0.73, 200.0)
+    assert obtener_u_masa_defecto_ce3x(2016, "Cubierta", "C1") == (0.23, 344.0)
+
+    # 2. Auditoría sobre plantilla base debe detectar calderas fantasma 92%+8% y Pamplona
+    audit_tpl = auditar_coherencia_cex(CANONICAL_TEMPLATE_PATH)
+    assert audit_tpl["valido"] is False
+    assert any("92 % + 8 %" in e for e in audit_tpl["errores_criticos"])
+
+    # 3. Proyecto coherente completo -> puntuación 100
+    cex_ok = tmp_path / "coherente.cex"
+    foto = tmp_path / "fachada.jpg"
+    sit = tmp_path / "sit.png"
+    Image.new("RGB", (400, 300), (40, 90, 110)).save(foto, format="JPEG")
+    Image.new("RGB", (400, 300), (120, 140, 90)).save(sit, format="PNG")
+
+    guardar_fichero_cex_completo(
+        ruta_salida=str(cex_ok),
+        nombre_edificio="Vivienda Test Coherente",
+        direccion="Calle Real 10 - 3D",
+        municipio="A Coruña",
+        provincia="A Coruña",
+        codigo_postal="15002",
+        ano_construccion=1937,
+        superficie_util=55.92,
+        altura_libre=2.50,
+        referencia_catastral="8731012NJ4083S0007HY",
+        nombre_cliente="Comunidad Propietarios Test",
+        ventilacion_ren_h=0.36,
+        demanda_acs_l_dia=42.0,
+        ruta_imagen_edificio=str(foto),
+        ruta_plano_situacion=str(sit),
+        generar_plano_pnoa=False,
+        opacos=[
+            {"nombre": "Fachada Sur", "tipo": "Fachada", "orientacion": "Sur", "superficie_m2": 15.0, "modo_obtencion": "Por defecto"},
+            {"nombre": "Cubierta C1", "tipo": "Cubierta", "orientacion": "Horizontal", "superficie_m2": 55.92, "modo_obtencion": "Por defecto"},
+        ],
+        huecos=[{"nombre": "VS1", "cerramiento_asociado": "Fachada Sur", "ancho_m": 1.0, "alto_m": 1.2}],
+        instalaciones=[{"nombre": "Equipo ACS", "tipo_servicio": "ACS", "tecnologia": "Caldera Estándar", "vector_energetico": "GLP", "rendimiento_estacional": 0.62, "cobertura_pct": 100.0}],
+    )
+
+    audit_ok = auditar_coherencia_cex(
+        str(cex_ok),
+        numero_dormitorios=1,
+        num_locales_humedos=2,
+        es_ultima_planta=True,
+        es_planta_baja_o_sobre_enh=False,
+    )
+    assert audit_ok["valido"] is True
+    assert audit_ok["puntuacion_coherencia"] == 100
+    assert audit_ok["resumen_datos"]["volumen_habitable_m3"] == 139.8
+
+    # 4. Detección de desviación en ventilación/ACS cuando se pasa otro nº de dormitorios
+    audit_dev = auditar_coherencia_cex(str(cex_ok), numero_dormitorios=4, es_ultima_planta=True)
+    assert any("CTE DB-HS 3" in w for w in audit_dev["advertencias_normativas"])
+    assert any("CTE DB-HE 4" in w for w in audit_dev["advertencias_normativas"])

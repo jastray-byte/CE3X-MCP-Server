@@ -4,12 +4,15 @@ Comprueba la instalación local, ejecutables, esquemas RelaxNG, compilador de PD
 y carga las bases de datos de escalas oficiales y edificios de referencia de Localidades.xml.
 """
 
+import glob
 import os
 import subprocess
-import xml.etree.ElementTree as ET
 from typing import Any
 
+import defusedxml.ElementTree as ET
+
 DEFAULT_CE3X_DIR = r"C:\Program Files (x86)\CE3Xv3.2"
+
 
 def detectar_directorio_ce3x(directorio_personalizado: str | None = None) -> str | None:
     """Detecta el directorio raíz de la instalación oficial de CE3X v3.2."""
@@ -25,6 +28,43 @@ def detectar_directorio_ce3x(directorio_personalizado: str | None = None) -> str
             return c
     return None
 
+
+def resolver_rutas_modulo_xml(directorio_ce3x: str | None = None) -> dict[str, str | None]:
+    """Resuelve dinámicamente las rutas de xml2cert, xmlcheck, RelaxNG y plantillas dentro de moduloXML."""
+    root_dir = detectar_directorio_ce3x(directorio_ce3x) or DEFAULT_CE3X_DIR
+    modulo_xml = os.path.join(root_dir, "moduloXML")
+
+    xmlcert_dir: str | None = os.environ.get("CE3X_XMLCERT_DIR")
+    if not (xmlcert_dir and os.path.isdir(xmlcert_dir)):
+        xmlcert_dir = None
+        candidatos_cert = sorted(glob.glob(os.path.join(modulo_xml, "xmlcert_*")), reverse=True)
+        for cand in candidatos_cert:
+            if os.path.exists(os.path.join(cand, "xml2cert.exe")):
+                xmlcert_dir = cand
+                break
+        if xmlcert_dir is None and candidatos_cert:
+            xmlcert_dir = candidatos_cert[0]
+        if xmlcert_dir is None:
+            xmlcert_dir = os.path.join(modulo_xml, "xmlcert_20260703")
+
+    rng_dir = os.path.join(modulo_xml, "resources", "RelaxNG")
+    schema_rng = os.path.join(rng_dir, "DatosEnergeticosDelEdificioSchema30-full.rng")
+    if not os.path.exists(schema_rng):
+        rng_cands = sorted(glob.glob(os.path.join(rng_dir, "DatosEnergeticosDelEdificioSchema*.rng")), reverse=True)
+        if rng_cands:
+            schema_rng = rng_cands[0]
+
+    return {
+        "root_dir": root_dir,
+        "xmlcert_dir": xmlcert_dir,
+        "xml2cert": os.path.join(xmlcert_dir, "xml2cert.exe"),
+        "xmlcheck": os.path.join(xmlcert_dir, "xmlcheck.exe"),
+        "ejemplo_xml": os.path.join(xmlcert_dir, "examples", "Ejemplo30_Informe.xml"),
+        "schema_rng": schema_rng,
+        "localidades_xml": os.path.join(root_dir, "Escala", "Localidades.xml"),
+        "bd_clima": os.path.join(root_dir, "Calculos", "BDClima"),
+    }
+
 def verificar_instalacion_ce3x(directorio_ce3x: str | None = None) -> dict[str, Any]:
     """
     Verifica de forma exhaustiva la integridad de la instalación local de CE3X v3.2,
@@ -39,12 +79,13 @@ def verificar_instalacion_ce3x(directorio_ce3x: str | None = None) -> dict[str, 
             "instrucciones": "Descargue e instale la versión oficial 3.2 de CE3X desde el portal oficial del MITECO."
         }
 
+    rutas_xml = resolver_rutas_modulo_xml(root_dir)
     exe_ce3x = os.path.join(root_dir, "CE3Xv3.2.exe")
-    xml2cert = os.path.join(root_dir, "moduloXML", "xmlcert_20260703", "xml2cert.exe")
-    xmlcheck = os.path.join(root_dir, "moduloXML", "xmlcert_20260703", "xmlcheck.exe")
-    schema_rng = os.path.join(root_dir, "moduloXML", "resources", "RelaxNG", "DatosEnergeticosDelEdificioSchema30-full.rng")
-    localidades_xml = os.path.join(root_dir, "Escala", "Localidades.xml")
-    bd_clima = os.path.join(root_dir, "Calculos", "BDClima")
+    xml2cert = str(rutas_xml["xml2cert"] or "")
+    xmlcheck = str(rutas_xml["xmlcheck"] or "")
+    schema_rng = str(rutas_xml["schema_rng"] or "")
+    localidades_xml = str(rutas_xml["localidades_xml"] or "")
+    bd_clima = str(rutas_xml["bd_clima"] or "")
     
     # Comprobar versión de xml2cert
     version_xml2cert = "Desconocida"
@@ -86,7 +127,7 @@ def verificar_instalacion_ce3x(directorio_ce3x: str | None = None) -> dict[str, 
         except Exception:
             pass
 
-    componentes = {
+    componentes: dict[str, dict[str, Any]] = {
         "ejecutable_ce3x": {"ruta": exe_ce3x, "existe": os.path.exists(exe_ce3x)},
         "compilador_pdf_xml2cert": {"ruta": xml2cert, "existe": os.path.exists(xml2cert), "version": version_xml2cert},
         "validador_xmlcheck": {"ruta": xmlcheck, "existe": os.path.exists(xmlcheck)},
@@ -144,6 +185,8 @@ def obtener_escalas_oficiales_zona(zona_climatica: str, tipologia: str = "Unifam
     
     if loc is None:
         loc = root.find(".//Localidad[@nombre='C1_peninsular']")
+    if loc is None:
+        raise ValueError(f"No se encontró ninguna localidad válida en {localidades_xml}")
 
     tipo_norm = "Bloque" if "bloque" in tipologia.lower() or "colectiv" in tipologia.lower() or "piso" in tipologia.lower() else "Unifamiliar"
     
@@ -154,12 +197,15 @@ def obtener_escalas_oficiales_zona(zona_climatica: str, tipologia: str = "Unifam
             break
     if tipo_node is None:
         tipo_node = loc.find("Tipo")
+    if tipo_node is None:
+        raise ValueError(f"No se encontró nodo <Tipo> en {localidades_xml}")
 
     def parse_limites(nombre_limite: str) -> dict[str, float]:
+        assert tipo_node is not None
         node = tipo_node.find(f".//Limites[@nombre='{nombre_limite}']")
         if node is None:
             return {}
-        lims = {}
+        lims: dict[str, float] = {}
         for sub in node:
             try:
                 if sub.text and sub.text.strip():
@@ -173,14 +219,16 @@ def obtener_escalas_oficiales_zona(zona_climatica: str, tipologia: str = "Unifam
     limites_demanda_cal = parse_limites("DemandaCalefaccion")
 
     ref_existente = tipo_node.find(".//Referencia[@nombre='Existente']")
-    valores_ref = {}
+    valores_ref: dict[str, Any] = {}
     if ref_existente is not None:
         for c in ref_existente:
+            txt_c = c.text.strip() if c.text else ""
+            if not txt_c:
+                continue
             try:
-                if c.text and c.text.strip():
-                    valores_ref[c.tag] = float(c.text.strip())
+                valores_ref[c.tag] = float(txt_c)
             except ValueError:
-                valores_ref[c.tag] = c.text.strip()
+                valores_ref[c.tag] = txt_c
 
     return {
         "zona_climatica": zona_clean,

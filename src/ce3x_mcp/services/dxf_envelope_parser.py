@@ -59,15 +59,79 @@ _ESTANCIAS_NO_HABITABLES = (
 _RE_FACHADA = re.compile(r"^F(NE|NO|NW|SE|SO|SW|N|S|E|O|W)\s*[-_.]?\s*(\d+[A-Za-z]?)$", re.IGNORECASE)
 _RE_CUBIERTA = re.compile(r"^(?:C|CUB)\s*[-_.]?\s*(\d+[A-Za-z]?)$", re.IGNORECASE)
 _RE_SUELO = re.compile(r"^(?:S|SU)\s*[-_.]?\s*(\d+[A-Za-z]?)$", re.IGNORECASE)
-_RE_PARTICION = re.compile(r"^(?:PI|PART|M|MED)\s*[-_.]?\s*(\d+[A-Za-z]?)$", re.IGNORECASE)
+_RE_PARTICION = re.compile(r"^(?:PI|PART|PH|PV)\s*[-_.]?\s*([A-Za-z]?\d+[A-Za-z]?)$", re.IGNORECASE)
+_RE_MEDIANERIA = re.compile(r"^(?:M|MED)(NE|NO|NW|SE|SO|SW|N|S|E|O|W)?\s*[-_.]?\s*(\d+[A-Za-z]?)$", re.IGNORECASE)
 _RE_HUECO = re.compile(r"^([VPL])(NE|NO|NW|SE|SO|SW|N|S|E|O|W)?\s*[-_.]?\s*(\d+[A-Za-z]?)$", re.IGNORECASE)
 _RE_SUP_TOTAL = re.compile(
     r"s\.?\s*[uú]til\s*(?:total)?\s*[:=]\s*(\d+(?:[.,]\d+)?)\s*m(?:2|²)?",
     re.IGNORECASE,
 )
 _RE_SUP_INDIV = re.compile(r"^s\s*[:=]\s*(\d+(?:[.,]\d+)?)\s*m(?:2|²)?$", re.IGNORECASE)
-_RE_ALTURA = re.compile(r"^h\s*[:=]\s*(\d+(?:[.,]\d+)?)\s*m?$", re.IGNORECASE)
+_RE_ALTURA = re.compile(r"^(?:h|h\.?\s*l\.?)\s*[:=]\s*(\d+(?:[.,]\d+)?)\s*m?$", re.IGNORECASE)
 _RE_DIM_HUECO_INLINE = re.compile(r"(\d+(?:[.,]\d+)?)\s*[x×X]\s*(\d+(?:[.,]\d+)?)")
+
+_DEFAULT_CAPAS: dict[str, tuple[str, ...]] = {
+    "carpinterias": ("CARPINT", "HUECO", "VENTAN", "WINDOW", "OPENING", "PUERTA"),
+    "cubiertas": ("CUBIERT", "TECHO", "ROOF"),
+    "suelos": ("SUELO", "FORJADO", "FLOOR", "SOLERA"),
+    "fachadas": ("FACHADA", "MURO", "WALL", "CERRAM", "ENVOLV"),
+    "no_habitables": ("CUBIERT", "SUELO", "ROOF", "FLOOR", "E.N.H", "ENH", "NO_HAB", "NOHAB", "ZNC", "PARTIC", "MEDIAN"),
+}
+
+
+_CAPAS_MARCO_EDIFICIO: tuple[str, ...] = (
+    "EDIFICIO",
+    "BLOQUE",
+    "FINCA",
+    "PARCELA",
+    "CONTORNO",
+    "OUTLINE",
+    "PERIMETRO",
+    "SOLAR",
+)
+
+
+def _coordenadas_son_utm(xs: list[float], ys: list[float]) -> bool:
+    """Detecta si las coordenadas del plano están georreferenciadas en UTM ETRS89 (España)."""
+    return bool(
+        xs
+        and ys
+        and all(150_000.0 <= x <= 1_100_000.0 for x in xs)
+        and all(3_000_000.0 <= y <= 5_000_000.0 for y in ys)
+    )
+
+
+def _detectar_marco_edificio_auxiliar(
+    lwpolylines: list[dict[str, Any]],
+    pts_geo_fach: list[tuple[float, float]],
+    sup_ref: float,
+    norte_efec: float,
+) -> tuple[float, float, float, float] | None:
+    """Detecta una polilínea auxiliar de edificio completo / parcela que rodee a la vivienda."""
+    if not lwpolylines or not pts_geo_fach:
+        return None
+    f_xmin = min(p[0] for p in pts_geo_fach)
+    f_xmax = max(p[0] for p in pts_geo_fach)
+    f_ymin = min(p[1] for p in pts_geo_fach)
+    f_ymax = max(p[1] for p in pts_geo_fach)
+    area_min = max(25.0, float(sup_ref) * 1.15)
+    cands: list[tuple[float, tuple[float, float, float, float]]] = []
+    for p in lwpolylines:
+        if not p.get("closed") or float(p.get("area", 0.0)) < area_min:
+            continue
+        if not _match_layer_keywords(p.get("layer", ""), _CAPAS_MARCO_EDIFICIO):
+            continue
+        pts_g = [_rotar_a_geografico(pt[0], pt[1], norte_grados=norte_efec) for pt in p["pts"]]
+        pxmin = min(pt[0] for pt in pts_g)
+        pxmax = max(pt[0] for pt in pts_g)
+        pymin = min(pt[1] for pt in pts_g)
+        pymax = max(pt[1] for pt in pts_g)
+        if pxmin <= f_xmin + 0.8 and pxmax >= f_xmax - 0.8 and pymin <= f_ymin + 0.8 and pymax >= f_ymax - 0.8:
+            cands.append((float(p["area"]), (pxmin, pymin, pxmax, pymax)))
+    if not cands:
+        return None
+    # Elegir el contorno envolvente más ajustado al edificio (menor área >= sup_ref*1.15)
+    return min(cands, key=lambda item: item[0])[1]
 
 
 def _clean_dxf_text(txt: str) -> str:
@@ -138,6 +202,186 @@ def _point_in_bbox(px: float, py: float, pts: list[tuple[float, float]], pad: fl
     xs = [p[0] for p in pts]
     ys = [p[1] for p in pts]
     return (min(xs) - pad) <= px <= (max(xs) + pad) and (min(ys) - pad) <= py <= (max(ys) + pad)
+
+
+def _point_in_polygon(px: float, py: float, pts: list[tuple[float, float]]) -> bool:
+    n = len(pts)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / ((yj - yi) or 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _area_neta_con_islas(outer_poly: dict[str, Any], pool_polys: list[dict[str, Any]]) -> tuple[float, float, int]:
+    """Descuenta polilíneas cerradas interiores (islas/patinillos/huecos) contenidas en `outer_poly`."""
+    outer_area = float(outer_poly["area"])
+    outer_pts = outer_poly["pts"]
+    outer_layer = outer_poly["layer"].upper()
+    vistas_islas: set[tuple[float, float, float]] = set()
+    area_islas = 0.0
+    num_islas = 0
+
+    for cand in pool_polys:
+        if cand is outer_poly or not cand.get("closed"):
+            continue
+        if cand["layer"].upper() != outer_layer:
+            continue
+        c_area = float(cand["area"])
+        if c_area <= 1e-4 or c_area >= outer_area * 0.95:
+            continue
+        if not _point_in_bbox(cand["cx"], cand["cy"], outer_pts, pad=0.0):
+            continue
+        if _point_in_polygon(cand["cx"], cand["cy"], outer_pts):
+            clave = (round(cand["cx"], 3), round(cand["cy"], 3), round(c_area, 4))
+            if clave not in vistas_islas:
+                vistas_islas.add(clave)
+                area_islas += c_area
+                num_islas += 1
+
+    return max(0.0, outer_area - area_islas), area_islas, num_islas
+
+
+def _dist_point_to_segment(
+    px: float,
+    py: float,
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+) -> float:
+    vx, vy = p2[0] - p1[0], p2[1] - p1[1]
+    l2 = vx * vx + vy * vy
+    if l2 <= 1e-12:
+        return math.hypot(px - p1[0], py - p1[1])
+    t = max(0.0, min(1.0, ((px - p1[0]) * vx + (py - p1[1]) * vy) / l2))
+    proj_x = p1[0] + t * vx
+    proj_y = p1[1] + t * vy
+    return math.hypot(px - proj_x, py - proj_y)
+
+
+def _match_layer_keywords(layer_name: str, keywords: tuple[str, ...] | list[str]) -> bool:
+    lu = (layer_name or "").upper()
+    return any(k.upper() in lu for k in keywords)
+
+
+def _orientacion_desde_normal(nx: float, ny: float, norte_grados: float = 0.0) -> str:
+    """Convierte normal exterior `(nx, ny)` en orientación geográfica CE3X (Norte = +Y si `norte_grados=0`)."""
+    # Ángulo horario desde el Norte (+Y): 0=N, 90=E, 180=S, 270=O
+    ang = (math.degrees(math.atan2(nx, ny)) - float(norte_grados)) % 360.0
+    sectores = [
+        (22.5, "Norte"),
+        (67.5, "NE"),
+        (112.5, "Este"),
+        (157.5, "SE"),
+        (202.5, "Sur"),
+        (247.5, "SO"),
+        (292.5, "Oeste"),
+        (337.5, "NO"),
+    ]
+    for lim, nombre in sectores:
+        if ang < lim:
+            return nombre
+    return "Norte"
+
+
+def _rotar_a_geografico(x: float, y: float, norte_grados: float = 0.0) -> tuple[float, float]:
+    """Rota coordenadas del plano DXF para alinear el Norte geográfico con +Y."""
+    rad = math.radians(float(norte_grados))
+    return (
+        x * math.cos(rad) - y * math.sin(rad),
+        x * math.sin(rad) + y * math.cos(rad),
+    )
+
+
+def _dim_compatible_orientacion(
+    dm: dict[str, Any],
+    orientacion: str,
+    norte_grados: float = 0.0,
+) -> bool:
+    """Comprueba si el vector de una cota DIMENSION es paralelo al paño de fachada esperado."""
+    p1, p2 = dm["p1"], dm["p2"]
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    L = math.hypot(dx, dy)
+    if L <= 1e-6:
+        return True
+    gx, gy = _rotar_a_geografico(dx, dy, norte_grados=norte_grados)
+    ux, uy = gx / L, gy / L
+    if orientacion in ("Norte", "Sur"):
+        return abs(ux) >= 0.70
+    if orientacion in ("Este", "Oeste"):
+        return abs(uy) >= 0.70
+    return True
+
+
+def _autodetectar_rotacion_plano(fachadas_lbs: list[dict[str, Any]]) -> float:
+    """Infiere la rotación ortogonal del plano (0, 90, 180, 270°) desde las etiquetas cardinales si el Norte no apunta a +Y."""
+    if len(fachadas_lbs) < 2:
+        return 0.0
+    cx = sum(f["x"] for f in fachadas_lbs) / len(fachadas_lbs)
+    cy = sum(f["y"] for f in fachadas_lbs) / len(fachadas_lbs)
+    best_rot = 0.0
+    best_score = -1
+    for rot in (0.0, 90.0, 180.0, 270.0):
+        score = 0
+        for f in fachadas_lbs:
+            dx, dy = f["x"] - cx, f["y"] - cy
+            if math.hypot(dx, dy) < 0.2:
+                continue
+            if _orientacion_desde_normal(dx, dy, norte_grados=rot) == f["orientacion"]:
+                score += 1
+        if score > best_score:
+            best_score = score
+            best_rot = rot
+    return best_rot
+
+
+def _agrupar_cadenas_dimensiones(dimensions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Detecta pares o cadenas de cotas DIMENSION colineales contiguas (p. ej. 4,10 + 2,71 = 6,81 m)."""
+    cadenas: list[dict[str, Any]] = []
+    n = len(dimensions)
+    usadas_pares: set[tuple[int, int]] = set()
+    for i in range(n):
+        d1 = dimensions[i]
+        p1a, p1b = d1["p1"], d1["p2"]
+        l1 = math.hypot(p1b[0] - p1a[0], p1b[1] - p1a[1])
+        if l1 <= 1e-4:
+            continue
+        u1 = ((p1b[0] - p1a[0]) / l1, (p1b[1] - p1a[1]) / l1)
+        for j in range(i + 1, n):
+            if (i, j) in usadas_pares:
+                continue
+            d2 = dimensions[j]
+            p2a, p2b = d2["p1"], d2["p2"]
+            l2 = math.hypot(p2b[0] - p2a[0], p2b[1] - p2a[1])
+            if l2 <= 1e-4:
+                continue
+            u2 = ((p2b[0] - p2a[0]) / l2, (p2b[1] - p2a[1]) / l2)
+            if abs(u1[0] * u2[0] + u1[1] * u2[1]) < 0.98:
+                continue
+            # Distancia mínima entre extremos
+            gaps = [
+                (math.hypot(pa[0] - pb[0], pa[1] - pb[1]), pa, pb, qa, qb)
+                for pa, qa in ((p1a, p1b), (p1b, p1a))
+                for pb, qb in ((p2a, p2b), (p2b, p2a))
+            ]
+            min_gap, _, _, ext_a, ext_b = min(gaps, key=lambda g: g[0])
+            if min_gap <= 0.35:
+                usadas_pares.add((i, j))
+                cadenas.append({
+                    "layer": d1["layer"],
+                    "val": round(d1["val"] + d2["val"], 3),
+                    "mx": (ext_a[0] + ext_b[0]) * 0.5,
+                    "my": (ext_a[1] + ext_b[1]) * 0.5,
+                    "p1": ext_a,
+                    "p2": ext_b,
+                    "es_cadena": True,
+                })
+    return cadenas
 
 
 def _es_no_habitable(nombre: str) -> bool:
@@ -259,16 +503,24 @@ def analizar_plano_dxf_envolvente(
     tipo_vidrio_defecto: str = "Doble",
     tipo_marco_defecto: str = "Metálico con RPT",
     porc_marco_defecto: float = 25.0,
+    mapeo_capas: dict[str, list[str]] | None = None,
+    norte_grados: float = 0.0,
 ) -> dict[str, Any]:
     """
     Extrae la envolvente térmica geométrica real (cerramientos opacos, huecos/carpinterías,
     superficie útil habitable, alturas libres y número de dormitorios) de un plano DXF ASCII.
 
-    Devuelve listas `opacos_ce3x` y `huecos_ce3x` listas para pasar a `inyectar_envolvente_real_en_cex`,
-    junto con `datos_pendientes_confirmar` para todo parámetro que no figura en un plano 2D.
+    Funciona con planos etiquetados (`FO/FS/VS/C1...` o capas personalizadas vía `mapeo_capas`)
+    y con planos sin etiquetas estándar mediante extracción geométrica del contorno habitable
+    orientado según `norte_grados`.
     """
     if not ruta_dxf or not os.path.exists(ruta_dxf):
         return {"valido": False, "error": f"Archivo DXF no encontrado: {ruta_dxf}"}
+
+    capas_cfg: dict[str, tuple[str, ...]] = {
+        k: tuple(dict.fromkeys([*v, *([x.upper() for x in (mapeo_capas or {}).get(k, [])])]))
+        for k, v in _DEFAULT_CAPAS.items()
+    }
 
     try:
         entities = _parse_dxf_entities(ruta_dxf)
@@ -311,7 +563,7 @@ def analizar_plano_dxf_envolvente(
                     "cx": cx,
                     "cy": cy,
                 })
-                if "CARPINT" in lay_u or "HUECO" in lay_u or "VENTAN" in lay_u:
+                if _match_layer_keywords(lay_u, capas_cfg["carpinterias"]):
                     limit = len(pts) if closed else len(pts) - 1
                     for k in range(limit):
                         x1, y1 = pts[k]
@@ -325,35 +577,35 @@ def analizar_plano_dxf_envolvente(
                                 "my": (y1 + y2) * 0.5,
                             })
 
-        elif etype == "LINE" and ("CARPINT" in lay_u or "HUECO" in lay_u or "VENTAN" in lay_u):
-            x1 = next((float(v) for c, v in pairs if c == "10"), None)
-            y1 = next((float(v) for c, v in pairs if c == "20"), None)
-            x2 = next((float(v) for c, v in pairs if c == "11"), None)
-            y2 = next((float(v) for c, v in pairs if c == "21"), None)
-            if None not in (x1, y1, x2, y2):
-                L = math.hypot(x2 - x1, y2 - y1)
+        elif etype == "LINE" and _match_layer_keywords(lay_u, capas_cfg["carpinterias"]):
+            x1_o = next((float(v) for c, v in pairs if c == "10"), None)
+            y1_o = next((float(v) for c, v in pairs if c == "20"), None)
+            x2_o = next((float(v) for c, v in pairs if c == "11"), None)
+            y2_o = next((float(v) for c, v in pairs if c == "21"), None)
+            if x1_o is not None and y1_o is not None and x2_o is not None and y2_o is not None:
+                L = math.hypot(x2_o - x1_o, y2_o - y1_o)
                 if 0.30 <= L <= 6.0:
                     carp_segments.append({
                         "layer": layer,
                         "len": L,
-                        "mx": (x1 + x2) * 0.5,
-                        "my": (y1 + y2) * 0.5,
+                        "mx": (x1_o + x2_o) * 0.5,
+                        "my": (y1_o + y2_o) * 0.5,
                     })
 
         elif etype == "DIMENSION":
             val = next((float(v) for c, v in pairs if c == "42"), None)
-            x13 = next((float(v) for c, v in pairs if c == "13"), None)
-            y23 = next((float(v) for c, v in pairs if c == "23"), None)
-            x14 = next((float(v) for c, v in pairs if c == "14"), None)
-            y24 = next((float(v) for c, v in pairs if c == "24"), None)
-            if val is not None and None not in (x13, y23, x14, y24) and 0.15 <= val <= 35.0:
+            x13_o = next((float(v) for c, v in pairs if c == "13"), None)
+            y23_o = next((float(v) for c, v in pairs if c == "23"), None)
+            x14_o = next((float(v) for c, v in pairs if c == "14"), None)
+            y24_o = next((float(v) for c, v in pairs if c == "24"), None)
+            if val is not None and x13_o is not None and y23_o is not None and x14_o is not None and y24_o is not None and 0.15 <= val <= 35.0:
                 dimensions.append({
                     "layer": layer,
                     "val": val,
-                    "mx": (x13 + x14) * 0.5,
-                    "my": (y23 + y24) * 0.5,
-                    "p1": (x13, y23),
-                    "p2": (x14, y24),
+                    "mx": (x13_o + x14_o) * 0.5,
+                    "my": (y23_o + y24_o) * 0.5,
+                    "p1": (x13_o, y23_o),
+                    "p2": (x14_o, y24_o),
                 })
 
     labels, _shift = _detectar_vistas_duplicadas(labels_raw)
@@ -404,10 +656,10 @@ def analizar_plano_dxf_envolvente(
     else:
         altura_general = round(float(altura_libre_defecto_m), 2)
 
-    # Emparejar estancias con sus áreas individuales `S = XX m²` (excluyendo cubiertas y exteriores)
+    # Emparejar estancias con sus áreas individuales `S = XX m²` (excluyendo cubiertas, suelos, ENH y exteriores)
     estancias: list[dict[str, Any]] = []
     for sp in sup_recintos_pts:
-        if "CUBIERTA" in sp["layer"].upper() or "SUELO" in sp["layer"].upper():
+        if _match_layer_keywords(sp["layer"], capas_cfg["no_habitables"]):
             continue
         if sup_total_rotulo and abs(sp["val"] - sup_total_rotulo) < 0.05:
             continue
@@ -426,11 +678,12 @@ def analizar_plano_dxf_envolvente(
     sup_sumada_hab = round(sum(e["superficie_m2"] for e in estancias if e["habitable"]), 2)
     superficie_util_final = sup_total_rotulo if sup_total_rotulo else (sup_sumada_hab if sup_sumada_hab > 0 else 0.0)
 
-    # 2. Clasificar etiquetas de envolvente opaca (Fachadas, Cubiertas, Suelos, Particiones) y Huecos
+    # 2. Clasificar etiquetas de envolvente opaca (Fachadas, Cubiertas, Suelos, Particiones, Medianerías) y Huecos
     fachadas_lbs: list[dict[str, Any]] = []
     cubiertas_lbs: list[dict[str, Any]] = []
     suelos_lbs: list[dict[str, Any]] = []
     particiones_lbs: list[dict[str, Any]] = []
+    medianerias_lbs: list[dict[str, Any]] = []
     huecos_lbs: list[dict[str, Any]] = []
 
     for lb in labels:
@@ -442,20 +695,24 @@ def analizar_plano_dxf_envolvente(
             fachadas_lbs.append({**lb, "orientacion": ori, "codigo": t})
             continue
         m_c = _RE_CUBIERTA.match(t)
-        if m_c and ("CUBIERTA" in lay_u or t.upper().startswith("C")):
+        if m_c and (_match_layer_keywords(lay_u, capas_cfg["cubiertas"]) or t.upper().startswith("C")):
             cubiertas_lbs.append({**lb, "codigo": t})
             continue
         m_s = _RE_SUELO.match(t)
-        if m_s and ("SUELO" in lay_u or t.upper().startswith("S")):
+        if m_s and (_match_layer_keywords(lay_u, capas_cfg["suelos"]) or t.upper().startswith("S")):
             suelos_lbs.append({**lb, "codigo": t})
+            continue
+        m_med = _RE_MEDIANERIA.match(t)
+        if m_med:
+            ori_m = _MAP_ORIENTACION_CODIGO.get((m_med.group(1) or "").upper(), "")
+            medianerias_lbs.append({**lb, "codigo": t, "orientacion": ori_m})
             continue
         m_p = _RE_PARTICION.match(t)
         if m_p:
             particiones_lbs.append({**lb, "codigo": t})
             continue
         m_h = _RE_HUECO.match(t)
-        if m_h and ("CARPINT" in lay_u or "HUECO" in lay_u or "VENTAN" in lay_u or m_h.group(1).upper() in ("V", "P")):
-            # Evitar falsos positivos de texto de plano tipo 'P1' en cajetín si está lejos de la planta
+        if m_h and (_match_layer_keywords(lay_u, capas_cfg["carpinterias"]) or m_h.group(1).upper() in ("V", "P")):
             if "STANDARD" in lay_u:
                 continue
             tipo_h_cod = m_h.group(1).upper()
@@ -547,80 +804,250 @@ def analizar_plano_dxf_envolvente(
 
     # 4. Construir CERRAMIENTOS OPACOS (Fachadas, Cubiertas, Suelos, Particiones)
     opacos_ce3x: list[dict[str, Any]] = []
+    cadenas_dims = _agrupar_cadenas_dimensiones(dimensions)
+    all_dims = [{**d, "es_cadena": False} for d in dimensions] + cadenas_dims
+    modo_extraccion = "etiquetas_dxf" if fachadas_lbs else "geometria_contorno_fallback"
 
-    # 4a. Fachadas
-    for fl in sorted(fachadas_lbs, key=lambda d: d["codigo"]):
-        nom_fach = f"Fachada {fl['codigo']}"
-        # Altura local cercana (ej. galería h=2,16 m a < 2.2 m) o altura general
-        h_local = altura_general
-        if alturas_detectadas:
-            near_h = min(alturas_detectadas, key=lambda a: math.hypot(a["x"] - fl["x"], a["y"] - fl["y"]))
-            if math.hypot(near_h["x"] - fl["x"], near_h["y"] - fl["y"]) <= 2.2:
-                h_local = near_h["val"]
+    # 4a. Fachadas (etiquetadas o fallback geométrico sobre contorno cerrado)
+    norte_efec_final = float(norte_grados)
+    dim_ew_m = 0.0
+    dim_ns_m = 0.0
+    marco_referencia_dxf = "vivienda_individual"
+    coords_utm_dxf = False
 
-        # Longitud desde la cota DIMENSION más cercana a la etiqueta de fachada
-        near_dims = sorted(
-            [
-                (math.hypot(dm["mx"] - fl["x"], dm["my"] - fl["y"]), dm["val"])
-                for dm in dimensions
-                if 0.60 <= dm["val"] <= 25.0 and math.hypot(dm["mx"] - fl["x"], dm["my"] - fl["y"]) <= 2.6
-            ],
-            key=lambda item: item[0],
+    if fachadas_lbs:
+        norte_efec = float(norte_grados) if norte_grados != 0.0 else _autodetectar_rotacion_plano(fachadas_lbs)
+        norte_efec_final = norte_efec
+        coords_utm_dxf = _coordenadas_son_utm(
+            [float(f["x"]) for f in fachadas_lbs],
+            [float(f["y"]) for f in fachadas_lbs],
         )
-        # Suma de anchos de huecos hijos para garantizar coherencia geométrica (una fachada >= sus huecos)
-        huecos_hijos = [h for h in huecos_ce3x if h["cerramiento_asociado"] == nom_fach]
-        min_len_por_huecos = round(sum(h["ancho_m"] for h in huecos_hijos), 2)
+        pts_geo_fach = [_rotar_a_geografico(f["x"], f["y"], norte_grados=norte_efec) for f in fachadas_lbs]
+        gx_min = min(p[0] for p in pts_geo_fach)
+        gx_max = max(p[0] for p in pts_geo_fach)
+        gy_min = min(p[1] for p in pts_geo_fach)
+        gy_max = max(p[1] for p in pts_geo_fach)
+        dim_ew_m = round(max(0.0, gx_max - gx_min), 2)
+        dim_ns_m = round(max(0.0, gy_max - gy_min), 2)
 
-        long_m: float | None = None
-        origen_long = "estimada"
-        if near_dims:
-            # Preferir la cota más cercana que cubra los huecos hijos (con 0.15 m de tolerancia de obra)
-            compatibles = [(d, v) for d, v in near_dims if v + 0.15 >= min_len_por_huecos]
-            if compatibles:
-                long_m = round(compatibles[0][1], 2)
-                origen_long = "cota_dxf"
-            else:
-                # Si la fachada suma 2 cotas adyacentes (ej. dormitorio I + dormitorio ppal.)
-                suma_top2 = round(near_dims[0][1] + (near_dims[1][1] if len(near_dims) > 1 else 0.0), 2)
-                long_m = max(round(near_dims[0][1], 2), min_len_por_huecos) if suma_top2 > min_len_por_huecos * 2.2 else max(suma_top2, min_len_por_huecos)
-                origen_long = "cota_dxf_ajustada_huecos"
-        elif min_len_por_huecos > 0:
-            long_m = round(min_len_por_huecos + 0.40, 2)
-            origen_long = "inferida_por_huecos"
-            pendientes_confirmar.append(f"Longitud exacta de {nom_fach} (no había cota DIMENSION junto a la etiqueta)")
+        marco_aux = _detectar_marco_edificio_auxiliar(
+            lwpolylines=lwpolylines,
+            pts_geo_fach=pts_geo_fach,
+            sup_ref=superficie_util_final,
+            norte_efec=norte_efec,
+        )
+        if marco_aux is not None:
+            ref_xmin, ref_ymin, ref_xmax, ref_ymax = marco_aux
+            marco_referencia_dxf = "contorno_edificio_auxiliar"
         else:
-            long_m = 3.0
-            pendientes_confirmar.append(f"Longitud exacta de {nom_fach} (sin cota DXF cercana)")
+            ref_xmin, ref_ymin, ref_xmax, ref_ymax = gx_min, gy_min, gx_max, gy_max
+            if coords_utm_dxf:
+                marco_referencia_dxf = "utm_georreferenciado"
+        span_gx = max(1.0, ref_xmax - ref_xmin)
+        span_gy = max(1.0, ref_ymax - ref_ymin)
+        for fl in sorted(fachadas_lbs, key=lambda d: d["codigo"]):
+            gx_f, gy_f = _rotar_a_geografico(fl["x"], fl["y"], norte_grados=norte_efec)
+            u_rel = max(0.0, min(1.0, (gx_f - ref_xmin) / span_gx))
+            v_rel = max(0.0, min(1.0, (gy_f - ref_ymin) / span_gy))
+            nom_fach = f"Fachada {fl['codigo']}"
+            h_local = altura_general
+            if alturas_detectadas:
+                near_h = min(alturas_detectadas, key=lambda a: math.hypot(a["x"] - fl["x"], a["y"] - fl["y"]))
+                if math.hypot(near_h["x"] - fl["x"], near_h["y"] - fl["y"]) <= 2.2:
+                    h_local = near_h["val"]
 
-        sup_opaco = round(long_m * h_local, 2)
-        opacos_ce3x.append({
-            "nombre": nom_fach,
-            "codigo_dxf": fl["codigo"],
-            "tipo": "Fachada",
-            "orientacion": fl["orientacion"],
-            "longitud_m": long_m,
-            "altura_m": round(h_local, 2),
-            "superficie_m2": sup_opaco,
-            "modo_obtencion": "Por defecto",
-            "patron_sombra": "Sin patrón",
-            "origen_medicion": origen_long,
-        })
+            # Filtrar DIMENSION cercanas al segmento p1-p2 y preferir orientación paralela al paño
+            cand_raw = []
+            for dm in all_dims:
+                if not (0.50 <= dm["val"] <= 35.0):
+                    continue
+                d_seg = _dist_point_to_segment(fl["x"], fl["y"], dm["p1"], dm["p2"])
+                if d_seg <= 2.6:
+                    compat = _dim_compatible_orientacion(dm, fl["orientacion"], norte_grados=norte_efec)
+                    cand_raw.append((d_seg, compat, dm))
 
-    # 4b. Cubiertas (polilínea cerrada en capa CUBIERTA o texto S = ... cercano)
-    cub_polys = [p for p in lwpolylines if p["closed"] and p["area"] >= 0.5 and "CUBIERTA" in p["layer"].upper()]
+            cand_compat = [item for item in cand_raw if item[1]]
+            pool_dims = cand_compat if cand_compat else cand_raw
+            # Preferir menor distancia al segmento; a igualdad de distancia (<0.2 m), preferir cadena si
+            # ninguna otra etiqueta de fachada reclama el segundo tramo
+            pool_dims.sort(key=lambda it: (round(it[0], 1), -1 if it[2].get("es_cadena") else 0, -it[2]["val"]))
+
+            huecos_hijos = [h for h in huecos_ce3x if h["cerramiento_asociado"] == nom_fach]
+            min_len_por_huecos = round(sum(h["ancho_m"] for h in huecos_hijos), 2)
+
+            long_m: float | None = None
+            origen_long = "estimada"
+            if pool_dims:
+                compatibles = [(d, c, dm) for d, c, dm in pool_dims if dm["val"] + 0.15 >= min_len_por_huecos]
+                if compatibles:
+                    elegida = compatibles[0][2]
+                    # Evitar que una cadena invada otra fachada etiquetada explícitamente
+                    if elegida.get("es_cadena") and len(fachadas_lbs) > 1:
+                        otras = [o for o in fachadas_lbs if o is not fl]
+                        dist_a_otra = min(
+                            _dist_point_to_segment(o["x"], o["y"], elegida["p1"], elegida["p2"])
+                            for o in otras
+                        )
+                        if dist_a_otra < 1.2:
+                            singles = [it for it in compatibles if not it[2].get("es_cadena")]
+                            if singles:
+                                elegida = singles[0][2]
+                    long_m = round(elegida["val"], 2)
+                    origen_long = "cota_dxf_cadena" if elegida.get("es_cadena") else "cota_dxf"
+                else:
+                    v0 = pool_dims[0][2]["val"]
+                    v1 = pool_dims[1][2]["val"] if len(pool_dims) > 1 else 0.0
+                    suma_top2 = round(v0 + v1, 2)
+                    long_m = max(round(v0, 2), min_len_por_huecos) if suma_top2 > min_len_por_huecos * 2.2 else max(suma_top2, min_len_por_huecos)
+                    origen_long = "cota_dxf_ajustada_huecos"
+            elif min_len_por_huecos > 0:
+                long_m = round(min_len_por_huecos + 0.40, 2)
+                origen_long = "inferida_por_huecos"
+                pendientes_confirmar.append(f"Longitud exacta de {nom_fach} (no había cota DIMENSION junto a la etiqueta)")
+            else:
+                long_m = 3.0
+                pendientes_confirmar.append(f"Longitud exacta de {nom_fach} (sin cota DXF cercana)")
+
+            sup_opaco = round(long_m * h_local, 2)
+            op_entry: dict[str, Any] = {
+                "nombre": nom_fach,
+                "codigo_dxf": fl["codigo"],
+                "tipo": "Fachada",
+                "orientacion": fl["orientacion"],
+                "longitud_m": long_m,
+                "altura_m": round(h_local, 2),
+                "superficie_m2": sup_opaco,
+                "modo_obtencion": "Por defecto",
+                "patron_sombra": "Sin patrón",
+                "origen_medicion": origen_long,
+                "posicion_relativa_dxf": [round(u_rel, 3), round(v_rel, 3)],
+            }
+            if coords_utm_dxf:
+                op_entry["punto_medio_utm_dxf"] = [round(float(fl["x"]), 3), round(float(fl["y"]), 3)]
+            opacos_ce3x.append(op_entry)
+    else:
+        # Fallback geométrico agnóstico: extraer contorno exterior habitable de polilíneas cerradas
+        cand_contorno = [
+            p for p in lwpolylines
+            if p["closed"] and p["area"] >= 8.0 and _match_layer_keywords(p["layer"], capas_cfg["fachadas"])
+        ]
+        if not cand_contorno:
+            cand_contorno = [
+                p for p in lwpolylines
+                if p["closed"] and p["area"] >= 8.0 and not _match_layer_keywords(p["layer"], capas_cfg["no_habitables"])
+            ]
+        if not cand_contorno:
+            cand_contorno = [p for p in lwpolylines if p["closed"] and p["area"] >= 8.0]
+
+        if cand_contorno:
+            contorno = max(cand_contorno, key=lambda p: p["area"])
+            pts_c = contorno["pts"]
+            if len(pts_c) >= 3:
+                # Sentido de giro (área con signo): >0 CCW (exterior a la derecha), <0 CW (exterior a la izquierda)
+                signed_a = sum(
+                    pts_c[i][0] * pts_c[(i + 1) % len(pts_c)][1] - pts_c[(i + 1) % len(pts_c)][0] * pts_c[i][1]
+                    for i in range(len(pts_c))
+                )
+                ccw = signed_a >= 0
+                coords_utm_dxf = _coordenadas_son_utm(
+                    [float(pt[0]) for pt in pts_c],
+                    [float(pt[1]) for pt in pts_c],
+                )
+                pts_geo_c = [_rotar_a_geografico(pt[0], pt[1], norte_grados=norte_grados) for pt in pts_c]
+                c_gxmin = min(p[0] for p in pts_geo_c)
+                c_gxmax = max(p[0] for p in pts_geo_c)
+                c_gymin = min(p[1] for p in pts_geo_c)
+                c_gymax = max(p[1] for p in pts_geo_c)
+                dim_ew_m = round(max(0.0, c_gxmax - c_gxmin), 2)
+                dim_ns_m = round(max(0.0, c_gymax - c_gymin), 2)
+                marco_aux_c = _detectar_marco_edificio_auxiliar(
+                    lwpolylines=lwpolylines,
+                    pts_geo_fach=pts_geo_c,
+                    sup_ref=superficie_util_final or float(contorno["area"]),
+                    norte_efec=norte_grados,
+                )
+                if marco_aux_c is not None:
+                    ref_cxmin, ref_cymin, ref_cxmax, ref_cymax = marco_aux_c
+                    marco_referencia_dxf = "contorno_edificio_auxiliar"
+                else:
+                    ref_cxmin, ref_cymin, ref_cxmax, ref_cymax = c_gxmin, c_gymin, c_gxmax, c_gymax
+                    if coords_utm_dxf:
+                        marco_referencia_dxf = "utm_georreferenciado"
+                c_spanx = max(1.0, ref_cxmax - ref_cxmin)
+                c_spany = max(1.0, ref_cymax - ref_cymin)
+                usados_carp: set[int] = set()
+                idx_fach = 0
+                for k in range(len(pts_c)):
+                    p1 = pts_c[k]
+                    p2 = pts_c[(k + 1) % len(pts_c)]
+                    dx_e, dy_e = p2[0] - p1[0], p2[1] - p1[1]
+                    L_e = math.hypot(dx_e, dy_e)
+                    if L_e < 0.30:
+                        continue
+                    idx_fach += 1
+                    nx, ny = (dy_e / L_e, -dx_e / L_e) if ccw else (-dy_e / L_e, dx_e / L_e)
+                    ori_e = _orientacion_desde_normal(nx, ny, norte_grados=norte_grados)
+                    mid_raw_x, mid_raw_y = (p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5
+                    gx_m, gy_m = _rotar_a_geografico(mid_raw_x, mid_raw_y, norte_grados=norte_grados)
+                    u_c = max(0.0, min(1.0, (gx_m - ref_cxmin) / c_spanx))
+                    v_c = max(0.0, min(1.0, (gy_m - ref_cymin) / c_spany))
+                    nom_f = f"Fachada {ori_e} {idx_fach}"
+                    op_fb: dict[str, Any] = {
+                        "nombre": nom_f,
+                        "codigo_dxf": f"F{ori_e[:1]}{idx_fach}",
+                        "tipo": "Fachada",
+                        "orientacion": ori_e,
+                        "longitud_m": round(L_e, 2),
+                        "altura_m": round(altura_general, 2),
+                        "superficie_m2": round(L_e * altura_general, 2),
+                        "modo_obtencion": "Por defecto",
+                        "patron_sombra": "Sin patrón",
+                        "origen_medicion": "geometria_contorno_dxf",
+                        "posicion_relativa_dxf": [round(u_c, 3), round(v_c, 3)],
+                    }
+                    if coords_utm_dxf:
+                        op_fb["punto_medio_utm_dxf"] = [round(mid_raw_x, 3), round(mid_raw_y, 3)]
+                    opacos_ce3x.append(op_fb)
+                    for s_idx, seg in enumerate(carp_segments):
+                        if s_idx in usados_carp:
+                            continue
+                        if _dist_point_to_segment(seg["mx"], seg["my"], p1, p2) <= 0.80:
+                            usados_carp.add(s_idx)
+                            huecos_ce3x.append({
+                                "nombre": f"Hueco V{len(huecos_ce3x) + 1}",
+                                "codigo_dxf": f"V{len(huecos_ce3x) + 1}",
+                                "cerramiento_asociado": nom_f,
+                                "orientacion": ori_e,
+                                "ancho_m": round(seg["len"], 2),
+                                "alto_m": round(alto_ventana_defecto_m, 2),
+                                "multiplicador": 1,
+                                "porc_marco": float(porc_marco_defecto),
+                                "tipo_vidrio": tipo_vidrio_defecto,
+                                "tipo_marco": tipo_marco_defecto,
+                                "patron_sombra": "Sin patrón",
+                                "origen_medicion": "geometria_contorno_carpinterias",
+                                "altura_orientativa": True,
+                            })
+                            huecos_sin_altura.append(f"V{len(huecos_ce3x)}")
+            if superficie_util_final <= 0:
+                area_neta_c, _, _ = _area_neta_con_islas(contorno, lwpolylines)
+                superficie_util_final = round(area_neta_c, 2)
+
+    # 4b. Cubiertas (polilínea cerrada en capa CUBIERTA descontando islas/patinillos, o texto cercano)
+    cub_polys = [p for p in lwpolylines if p["closed"] and p["area"] >= 0.5 and _match_layer_keywords(p["layer"], capas_cfg["cubiertas"])]
     for cl in sorted(cubiertas_lbs, key=lambda d: d["codigo"]):
         area_cub: float | None = None
         origen_cub = "estimada"
-        # Buscar polilínea en capa CUBIERTA que contenga o sea más cercana a la etiqueta
         if cub_polys:
             containing = [p for p in cub_polys if _point_in_bbox(cl["x"], cl["y"], p["pts"], pad=1.0)]
             best_p = (
-                min(containing, key=lambda p: math.hypot(p["cx"] - cl["x"], p["cy"] - cl["y"]))
+                max(containing, key=lambda p: p["area"])
                 if containing
                 else min(cub_polys, key=lambda p: math.hypot(p["cx"] - cl["x"], p["cy"] - cl["y"]))
             )
-            area_cub = round(best_p["area"], 2)
-            origen_cub = "polilinea_dxf_cubiertas"
+            area_neta_c, area_islas_c, num_islas_c = _area_neta_con_islas(best_p, lwpolylines)
+            area_cub = round(area_neta_c, 2)
+            origen_cub = "polilinea_dxf_cubiertas_con_islas" if num_islas_c > 0 else "polilinea_dxf_cubiertas"
         else:
             near_s = [
                 (math.hypot(sp["x"] - cl["x"], sp["y"] - cl["y"]), sp["val"])
@@ -646,16 +1073,17 @@ def analizar_plano_dxf_envolvente(
                 "origen_medicion": origen_cub,
             })
 
-    # 4c. Suelos (polilínea cerrada en capa SUELO o texto cercano)
-    suelo_polys = [p for p in lwpolylines if p["closed"] and p["area"] >= 0.05 and "SUELO" in p["layer"].upper()]
+    # 4c. Suelos (polilínea cerrada en capa SUELO descontando islas, o texto cercano)
+    suelo_polys = [p for p in lwpolylines if p["closed"] and p["area"] >= 0.05 and _match_layer_keywords(p["layer"], capas_cfg["suelos"])]
     for sl in sorted(suelos_lbs, key=lambda d: d["codigo"]):
         area_suelo: float | None = None
         origen_suelo = "estimada"
         if suelo_polys:
             best_p = min(suelo_polys, key=lambda p: math.hypot(p["cx"] - sl["x"], p["cy"] - sl["y"]))
             if math.hypot(best_p["cx"] - sl["x"], best_p["cy"] - sl["y"]) <= 6.0:
-                area_suelo = round(best_p["area"], 2)
-                origen_suelo = "polilinea_dxf_suelos"
+                area_neta_s, _, num_islas_s = _area_neta_con_islas(best_p, lwpolylines)
+                area_suelo = round(area_neta_s, 2)
+                origen_suelo = "polilinea_dxf_suelos_con_islas" if num_islas_s > 0 else "polilinea_dxf_suelos"
         if area_suelo and area_suelo > 0:
             opacos_ce3x.append({
                 "nombre": f"Suelo {sl['codigo']}",
@@ -668,13 +1096,16 @@ def analizar_plano_dxf_envolvente(
                 "origen_medicion": origen_suelo,
             })
 
-    # 4d. Particiones interiores / Medianeras etiquetadas
+    # 4d. Particiones interiores etiquetadas (omitir PH* si existe Cubierta C* cubriendo el techo)
+    tiene_cubierta = any(o["tipo"] == "Cubierta" for o in opacos_ce3x)
     for pl in sorted(particiones_lbs, key=lambda d: d["codigo"]):
+        if tiene_cubierta and pl["codigo"].upper().startswith("PH"):
+            continue
         near_dims = sorted(
             [
-                (math.hypot(dm["mx"] - pl["x"], dm["my"] - pl["y"]), dm["val"])
+                (_dist_point_to_segment(pl["x"], pl["y"], dm["p1"], dm["p2"]), dm["val"])
                 for dm in dimensions
-                if 0.60 <= dm["val"] <= 25.0 and math.hypot(dm["mx"] - pl["x"], dm["my"] - pl["y"]) <= 2.5
+                if 0.60 <= dm["val"] <= 25.0 and _dist_point_to_segment(pl["x"], pl["y"], dm["p1"], dm["p2"]) <= 2.5
             ],
             key=lambda item: item[0],
         )
@@ -692,6 +1123,25 @@ def analizar_plano_dxf_envolvente(
             "origen_medicion": "cota_dxf" if near_dims else "estimada",
         })
 
+    # 4e. Medianerías adiabáticas detectadas (informativo para descontar de fachadas si procede)
+    medianerias_dxf: list[dict[str, Any]] = []
+    for ml in sorted(medianerias_lbs, key=lambda d: d["codigo"]):
+        near_dims_m = sorted(
+            [
+                (_dist_point_to_segment(ml["x"], ml["y"], dm["p1"], dm["p2"]), dm["val"])
+                for dm in all_dims
+                if 0.40 <= dm["val"] <= 35.0 and _dist_point_to_segment(ml["x"], ml["y"], dm["p1"], dm["p2"]) <= 2.5
+            ],
+            key=lambda item: item[0],
+        )
+        long_med = round(near_dims_m[0][1], 2) if near_dims_m else None
+        medianerias_dxf.append({
+            "codigo_dxf": ml["codigo"],
+            "orientacion": ml["orientacion"] or "Adiabático",
+            "longitud_m": long_med,
+            "superficie_estimada_m2": round(long_med * altura_general, 2) if long_med else None,
+        })
+
     if huecos_sin_altura:
         pendientes_confirmar.append(
             f"Alturas de huecos no acotadas en planta 2D ({', '.join(huecos_sin_altura)}): "
@@ -702,28 +1152,44 @@ def analizar_plano_dxf_envolvente(
     )
 
     orientaciones_fachadas = sorted({o["orientacion"] for o in opacos_ce3x if o["tipo"] == "Fachada"})
+    longitudes_por_orientacion: dict[str, float] = {}
+    for o in opacos_ce3x:
+        if o.get("tipo") == "Fachada":
+            ori_o = str(o.get("orientacion") or "")
+            longitudes_por_orientacion[ori_o] = round(
+                longitudes_por_orientacion.get(ori_o, 0.0) + float(o.get("longitud_m") or 0.0),
+                2,
+            )
     return {
         "valido": True,
         "archivo_dxf": os.path.abspath(ruta_dxf),
+        "modo_extraccion": modo_extraccion,
         "capas_detectadas": sorted(capas_set),
         "superficie_util_m2": round(superficie_util_final, 2),
-        "origen_superficie_util": "rotulo_dxf" if sup_total_rotulo else "suma_recintos_habitables",
+        "origen_superficie_util": "rotulo_dxf" if sup_total_rotulo else ("suma_recintos_habitables" if sup_sumada_hab > 0 else "contorno_dxf"),
         "altura_libre_m": altura_general,
         "alturas_detectadas_m": sorted({round(a["val"], 2) for a in alturas_detectadas}),
         "numero_dormitorios": len(dormitorios_detectados),
         "dormitorios_detectados": dormitorios_detectados,
         "estancias": estancias,
         "orientaciones_fachadas": orientaciones_fachadas,
+        "longitudes_por_orientacion": longitudes_por_orientacion,
+        "dimensiones_dxf_m": [dim_ew_m, dim_ns_m],
+        "marco_referencia_dxf": marco_referencia_dxf,
+        "coordenadas_utm_dxf": coords_utm_dxf,
+        "norte_grados_aplicado": round(norte_efec_final, 2),
         "resumen": {
             "num_opacos": len(opacos_ce3x),
             "num_fachadas": sum(1 for o in opacos_ce3x if o["tipo"] == "Fachada"),
             "num_cubiertas": sum(1 for o in opacos_ce3x if o["tipo"] == "Cubierta"),
             "num_suelos": sum(1 for o in opacos_ce3x if "Suelo" in o["tipo"]),
             "num_huecos": len(huecos_ce3x),
+            "num_medianerias_dxf": len(medianerias_dxf),
             "superficie_opacos_total_m2": round(sum(o["superficie_m2"] for o in opacos_ce3x), 2),
             "superficie_huecos_total_m2": round(sum(h["ancho_m"] * h["alto_m"] * h["multiplicador"] for h in huecos_ce3x), 2),
         },
         "opacos_ce3x": opacos_ce3x,
         "huecos_ce3x": huecos_ce3x,
+        "medianerias_dxf": medianerias_dxf,
         "datos_pendientes_confirmar": pendientes_confirmar,
     }

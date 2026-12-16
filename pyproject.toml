@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ce3x-mcp-server"
-version = "2.1.0"
+version = "2.2.0"
 description = "Servidor MCP Oficial para Certificación de Eficiencia Energética de Edificios (CE3X / CTE DB-HE / RD 390/2021)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -43,7 +43,8 @@ dependencies = [
     "shapely>=2.0.0",
     "rich>=13.7.0",
     "pillow>=10.0.0",
-    "numpy>=1.26.0"
+    "numpy>=1.26.0",
+    "defusedxml>=0.7.1"
 ]
 
 [project.optional-dependencies]
@@ -71,11 +72,17 @@ where = ["src"]
 
 [tool.mypy]
 python_version = "3.10"
+plugins = ["pydantic.mypy"]
 ignore_missing_imports = true
 check_untyped_defs = true
 disallow_untyped_defs = false
 warn_unused_ignores = true
 warn_redundant_casts = true
+
+[tool.pytest.ini_options]
+markers = [
+    "network: tests que realizan consultas reales a Catastro, PVGIS o IGN/IDEG",
+]
 
 [tool.bandit]
 exclude_dirs = ["tests", ".venv", "scratch"]

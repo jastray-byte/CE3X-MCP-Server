@@ -2,7 +2,9 @@ import os
 import shutil
 import subprocess
 
-XML2CERT_DEFAULT_PATH = r"C:\Program Files (x86)\CE3Xv3.2\moduloXML\xmlcert_20260703\xml2cert.exe"
+from ce3x_mcp.services.ce3x_engine_connector import resolver_rutas_modulo_xml
+
+XML2CERT_DEFAULT_PATH = str(resolver_rutas_modulo_xml().get("xml2cert") or r"C:\Program Files (x86)\CE3Xv3.2\moduloXML\xmlcert_20260703\xml2cert.exe")
 JAVA_KNOWN_PATHS = [
     r"C:\Program Files\AutoFirma\AutoFirma\jre\bin\java.exe",
     r"C:\Program Files\Android\Android Studio1\jbr\bin\java.exe"
@@ -12,7 +14,7 @@ def compilar_pdf_desde_xml(xml_path: str, output_dir: str, xml2cert_bin: str | N
     """
     Compila el archivo XML oficial a un documento PDF oficial utilizando xml2cert (Typst).
     """
-    bin_path = xml2cert_bin or XML2CERT_DEFAULT_PATH
+    bin_path = xml2cert_bin or str(resolver_rutas_modulo_xml().get("xml2cert") or XML2CERT_DEFAULT_PATH)
     if not os.path.exists(bin_path):
         return False, f"No se encontró el ejecutable xml2cert en: {bin_path}"
     
@@ -42,7 +44,8 @@ def compilar_pdf_desde_xml(xml_path: str, output_dir: str, xml2cert_bin: str | N
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            check=False
+            check=False,
+            timeout=60,
         )
         if proc.returncode == 0:
             # El PDF generado tiene el mismo nombre base que el XML

@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import os
 import re
-import xml.etree.ElementTree as ET
 import zipfile
 from typing import Any
+
+import defusedxml.ElementTree as ET
 
 _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 _RE_CELL_REF = re.compile(r"^([A-Z]+)(\d+)$")
@@ -157,3 +158,138 @@ def leer_he4_hs3_excel(ruta_excel: str) -> dict[str, Any]:
             }
     except Exception as e:
         return {"valido": False, "error": f"Error leyendo Excel HE4/HS3: {e!s}"}
+
+
+_RE_RC_CAT = re.compile(r"^[0-9]{7}[A-Z]{2}[0-9]{4}[A-Z][0-9]{4}[A-Z]{2}$")
+_RE_ES = re.compile(r"\bEs\s*[:.]\s*([A-Z0-9]+)", re.IGNORECASE)
+_RE_PL = re.compile(r"\bPl\s*[:.]\s*([A-Z0-9]+)", re.IGNORECASE)
+_RE_PT = re.compile(r"\bPt\s*[:.]\s*([A-Z0-9]+)", re.IGNORECASE)
+
+
+def _normalizar_token_planta(tok: str) -> str:
+    t = tok.strip().upper().replace("º", "").replace("ª", "")
+    if t in ("PB", "BJ", "BAJO", "B", "0", "00"):
+        return "00"
+    if t in ("EN", "ENT", "ENTRESUELO"):
+        return "EN"
+    if t.isdigit():
+        return f"{int(t):02d}"
+    return t
+
+
+def _normalizar_token_puerta(tok: str) -> str:
+    t = tok.strip().upper()
+    if t in ("D", "DR", "DCH", "DCHA", "DER", "DERECHA", "DRCHA"):
+        return "DR"
+    if t in ("I", "IZ", "IZQ", "IZDA", "IZQUIERDA", "IZQDA"):
+        return "IZ"
+    if t in ("C", "CT", "CTR", "CENTRO"):
+        return "CN"
+    if t.isdigit():
+        return f"{int(t):02d}"
+    return t
+
+
+def leer_listado_inmuebles_catastro_excel(ruta_excel: str) -> list[dict[str, Any]]:
+    """
+    Extrae la tabla oficial de inmuebles (`Listado_inmuebles.xlsx` de la Sede Electrónica del Catastro)
+    devolviendo referencia catastral, dirección, uso, superficie construida, año y planta/puerta.
+    """
+    if not ruta_excel or not os.path.exists(ruta_excel):
+        return []
+    inmuebles: list[dict[str, Any]] = []
+    try:
+        with zipfile.ZipFile(ruta_excel, "r") as zf:
+            names = set(zf.namelist())
+            if "xl/workbook.xml" not in names:
+                return []
+            sst: list[str] = []
+            if "xl/sharedStrings.xml" in names:
+                sst_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))  # nosec B314
+                for si in sst_root.findall("m:si", _NS):
+                    sst.append("".join(t.text or "" for t in si.findall(".//m:t", _NS)))
+            sheet_files = sorted(
+                [n for n in names if re.match(r"^xl/worksheets/sheet\d+\.xml$", n)],
+                key=lambda s: int(re.search(r"sheet(\d+)\.xml$", s).group(1)),  # type: ignore[union-attr]
+            )
+            for sf in sheet_files:
+                cells = _leer_hoja_celdas(zf, sf, sst)
+                if not cells:
+                    continue
+                rows_by_num: dict[int, dict[int, Any]] = {}
+                for (r, c), val in cells.items():
+                    rows_by_num.setdefault(r, {})[c] = val
+                for r_idx in sorted(rows_by_num):
+                    row_map = rows_by_num[r_idx]
+                    rc_val = None
+                    rc_col = None
+                    for c_idx in sorted(row_map):
+                        cand = str(row_map[c_idx]).strip().upper()
+                        if _RE_RC_CAT.match(cand):
+                            rc_val = cand
+                            rc_col = c_idx
+                            break
+                    if not rc_val or rc_col is None:
+                        continue
+                    dir_str = str(row_map.get(rc_col + 1, "")).strip()
+                    uso_str = str(row_map.get(rc_col + 2, "")).strip()
+                    sup_raw = row_map.get(rc_col + 3)
+                    ano_raw = row_map.get(rc_col + 4)
+                    sup_val = float(sup_raw) if isinstance(sup_raw, (int, float)) else None
+                    ano_val = int(float(ano_raw)) if isinstance(ano_raw, (int, float)) else None
+
+                    m_es = _RE_ES.search(dir_str)
+                    m_pl = _RE_PL.search(dir_str)
+                    m_pt = _RE_PT.search(dir_str)
+                    esc = m_es.group(1) if m_es else ""
+                    pl = _normalizar_token_planta(m_pl.group(1)) if m_pl else ""
+                    pt = _normalizar_token_puerta(m_pt.group(1)) if m_pt else ""
+                    inmuebles.append({
+                        "referencia_catastral": rc_val,
+                        "direccion": dir_str,
+                        "uso": uso_str,
+                        "superficie_construida_m2": sup_val,
+                        "ano_construccion": ano_val,
+                        "escalera": esc,
+                        "planta": pl,
+                        "puerta": pt,
+                    })
+    except Exception:
+        return []
+    return inmuebles
+
+
+def emparejar_inmueble_catastro(
+    inmuebles: list[dict[str, Any]],
+    planta_puerta: str | None,
+) -> dict[str, Any] | None:
+    """Busca un inmueble concreto en la tabla catastral a partir de expresiones tipo '3ºD', 'Pl:03 Pt:DR', 'Bajo A'."""
+    if not inmuebles or not planta_puerta:
+        return None
+    q = planta_puerta.strip().upper()
+
+    # Formato explícito Pl:XX Pt:YY
+    m_pl = re.search(r"Pl\s*[:.]\s*([A-Z0-9]+)", q, re.IGNORECASE)
+    m_pt = re.search(r"Pt\s*[:.]\s*([A-Z0-9]+)", q, re.IGNORECASE)
+    if m_pl:
+        pl_q = _normalizar_token_planta(m_pl.group(1))
+        pt_q = _normalizar_token_puerta(m_pt.group(1)) if m_pt else ""
+    else:
+        # Formatos libres: '3ºD', '3D', '3º Dcha', '1º Izq', 'Bajo A', 'PB B'
+        m_free = re.match(
+            r"^\s*(?:planta\s*)?(bajo|pb|bj|entresuelo|en|\d+)\s*[ºª.\-\s]*([a-z0-9]+)?\s*$",
+            q,
+            re.IGNORECASE,
+        )
+        if not m_free:
+            return None
+        pl_q = _normalizar_token_planta(m_free.group(1))
+        pt_q = _normalizar_token_puerta(m_free.group(2) or "")
+
+    cands = [
+        inm for inm in inmuebles
+        if inm.get("planta") == pl_q and (not pt_q or inm.get("puerta") == pt_q)
+    ]
+    if len(cands) == 1:
+        return cands[0]
+    return None

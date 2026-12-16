@@ -19,7 +19,6 @@ def generar_informe_justificativo_nextgen(
     y deducciones fiscales en el IRPF.
     """
     ep_inicial = calificacion_inicial.consumo_energia_primaria_nr
-    ep_final = ep_inicial * (1.0 - medida_seleccionada.ahorro_energia_primaria_pct / 100.0)
     ahorro_ep_pct = medida_seleccionada.ahorro_energia_primaria_pct
     
     # 1. Evaluación Real Decreto 853/2021 (Programas de ayuda residencial NextGen)
@@ -53,7 +52,6 @@ def generar_informe_justificativo_nextgen(
     lista_mm = todas_las_medidas or [medida_seleccionada]
     filas_tabla_comparativa = []
     for idx, m in enumerate(lista_mm, start=1):
-        ep_m = ep_inicial * (1.0 - m.ahorro_energia_primaria_pct / 100.0)
         filas_tabla_comparativa.append(
             f"| **Conjunto {idx}: {m.tipo}** | {m.nombre} | {m.inversion_estimada_eur:,.2f} € | {m.ahorro_energia_primaria_pct:.1f} % | {m.nueva_letra_energia_primaria} / {m.nueva_letra_emisiones} | {m.ahorro_factura_anual_eur:,.2f} €/año | {m.periodo_retorno_anos:.1f} años |"
         )

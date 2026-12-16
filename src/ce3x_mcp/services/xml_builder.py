@@ -9,15 +9,18 @@ import datetime
 import os
 import re
 import uuid
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosec B405
 from typing import Any
 
+import defusedxml.ElementTree as DET
 from lxml import etree
 
 from ce3x_mcp.core.models import ProyectoCertificacion, ResultadoCalificacion
+from ce3x_mcp.services.ce3x_engine_connector import resolver_rutas_modulo_xml
 
-OFFICIAL_XML_TEMPLATE_PATH = r"C:\Program Files (x86)\CE3Xv3.2\moduloXML\xmlcert_20260703\examples\Ejemplo30_Informe.xml"
-OFFICIAL_RELAXNG_SCHEMA = r"C:\Program Files (x86)\CE3Xv3.2\moduloXML\resources\RelaxNG\DatosEnergeticosDelEdificioSchema30-full.rng"
+_RUTAS_MODULO_XML = resolver_rutas_modulo_xml()
+OFFICIAL_XML_TEMPLATE_PATH = str(_RUTAS_MODULO_XML.get("ejemplo_xml") or r"C:\Program Files (x86)\CE3Xv3.2\moduloXML\xmlcert_20260703\examples\Ejemplo30_Informe.xml")
+OFFICIAL_RELAXNG_SCHEMA = str(_RUTAS_MODULO_XML.get("schema_rng") or r"C:\Program Files (x86)\CE3Xv3.2\moduloXML\resources\RelaxNG\DatosEnergeticosDelEdificioSchema30-full.rng")
 
 # 1. Mapeo Oficial de Provincias a la sintaxis exacta del esquema RelaxNG
 PROVINCIAS_OFICIALES = [
@@ -123,6 +126,12 @@ def normalizar_titulacion(tit: str) -> str:
             
     return f"Otra({tit_clean})" if tit_clean else "Arquitectura técnica o aparejadores"
 
+def _set_xml_text(parent: ET.Element, xpath: str, value: str) -> None:
+    node = parent.find(xpath)
+    if node is not None:
+        node.text = value
+
+
 def generar_xml_oficial_30(
     proyecto: ProyectoCertificacion,
     resultado: ResultadoCalificacion,
@@ -139,7 +148,7 @@ def generar_xml_oficial_30(
     if not os.path.exists(t_path):
         raise FileNotFoundError(f"Plantilla oficial no encontrada en: {t_path}")
         
-    tree = ET.parse(t_path)  # nosec B314
+    tree = DET.parse(t_path)
     root = tree.getroot()
     
     adm = proyecto.administrativos
@@ -149,21 +158,21 @@ def generar_xml_oficial_30(
     fecha_hoy = datetime.date.today().strftime("%d/%m/%Y")
     
     # 1. Datos del Edificio (Eliminar datos de Centro Juvenil)
-    root.find(".//DatosEdificio/Descripcion").text = adm.nombre_edificio or "Vivienda Unifamiliar / Piso"
-    root.find(".//DatosEdificio/Direccion").text = adm.direccion or "Dirección no identificada"
-    root.find(".//DatosEdificio/Municipio").text = adm.municipio or ""
-    root.find(".//DatosEdificio/Provincia").text = provincia_norm
-    root.find(".//DatosEdificio/ComunidadAutonoma").text = ccaa_norm
-    root.find(".//DatosEdificio/CodigoPostal").text = adm.codigo_postal or "00000"
-    root.find(".//DatosEdificio/ZonaClimatica").text = gen.zona_climatica
-    root.find(".//DatosEdificio/FechaConstruccion").text = str(gen.ano_construccion)
+    _set_xml_text(root, ".//DatosEdificio/Descripcion", adm.nombre_edificio or "Vivienda Unifamiliar / Piso")
+    _set_xml_text(root, ".//DatosEdificio/Direccion", adm.direccion or "Dirección no identificada")
+    _set_xml_text(root, ".//DatosEdificio/Municipio", adm.municipio or "")
+    _set_xml_text(root, ".//DatosEdificio/Provincia", provincia_norm)
+    _set_xml_text(root, ".//DatosEdificio/ComunidadAutonoma", ccaa_norm)
+    _set_xml_text(root, ".//DatosEdificio/CodigoPostal", adm.codigo_postal or "00000")
+    _set_xml_text(root, ".//DatosEdificio/ZonaClimatica", gen.zona_climatica)
+    _set_xml_text(root, ".//DatosEdificio/FechaConstruccion", str(gen.ano_construccion))
     
     # Alcance y unidades de uso: 'Completo' o 'Parte'
     tipo_gen = getattr(gen, "tipologia", "ViviendaBloque")
     es_bloque_completo = "bloque" in tipo_gen.lower() and "vivienda" not in tipo_gen.lower() and "unifamiliar" not in tipo_gen.lower()
-    root.find(".//DatosEdificio/Alcance").text = "Completo" if es_bloque_completo else "Parte"
-    root.find(".//DatosEdificio/NumUnidadesUso").text = "1"
-    root.find(".//DatosEdificio/SuperficieUtil").text = f"{gen.superficie_util:.2f}"
+    _set_xml_text(root, ".//DatosEdificio/Alcance", "Completo" if es_bloque_completo else "Parte")
+    _set_xml_text(root, ".//DatosEdificio/NumUnidadesUso", "1")
+    _set_xml_text(root, ".//DatosEdificio/SuperficieUtil", f"{gen.superficie_util:.2f}")
     
     # Normativa oficial NORM_EDIF
     ano = gen.ano_construccion
@@ -202,16 +211,16 @@ def generar_xml_oficial_30(
     # 2. Datos del Certificador (Purgar datos fantasma de José Pérez Pérez y empresa de prueba)
     cert = root.find(".//DatosCertificador")
     if cert is not None:
-        cert.find("NombreApellidos").text = getattr(adm, "nombre_tecnico", None) or "Técnico Certificador Colegiado"
+        _set_xml_text(cert, "NombreApellidos", getattr(adm, "nombre_tecnico", None) or "Técnico Certificador Colegiado")
         tit = getattr(adm, "titulacion_tecnico", None) or getattr(adm, "titulacion", None) or "Arquitectura técnica o aparejadores"
-        cert.find("Titulacion").text = normalizar_titulacion(tit)
+        _set_xml_text(cert, "Titulacion", normalizar_titulacion(tit))
         
         mun_tec = getattr(adm, "municipio_tecnico", None) or adm.municipio or "A Coruña"
-        cert.find("Municipio").text = mun_tec
+        _set_xml_text(cert, "Municipio", mun_tec)
         
         prov_tec = getattr(adm, "provincia_tecnico", None) or adm.provincia or "Coruña, A"
-        cert.find("Provincia").text = normalizar_provincia(prov_tec)
-        cert.find("ComunidadAutonoma").text = ccaa_norm
+        _set_xml_text(cert, "Provincia", normalizar_provincia(prov_tec))
+        _set_xml_text(cert, "ComunidadAutonoma", ccaa_norm)
         
         nif_node = cert.find("Nif")
         if nif_node is not None:
@@ -251,8 +260,8 @@ def generar_xml_oficial_30(
     # 3. Datos Certificado
     cert_dat = root.find(".//DatosCertificado")
     if cert_dat is not None:
-        cert_dat.find("FechaCalificacion").text = fecha_hoy
-        cert_dat.find("FechaGeneracion").text = fecha_hoy
+        _set_xml_text(cert_dat, "FechaCalificacion", fecha_hoy)
+        _set_xml_text(cert_dat, "FechaGeneracion", fecha_hoy)
 
     # 4. SISTEMAS TÉRMICOS: Purgar toda la instalación del Centro Juvenil (Torre 1006 kW, UTA, FanCoil)
     sistemas = root.find(".//Modelo/Sistemas")
@@ -445,7 +454,7 @@ def validar_xml_relaxng(
     Valida un XML DatosEnergeticosDelEdificio v3.0 contra el esquema oficial RelaxNG del Ministerio
     y devuelve el resultado real junto con los errores detallados si existieran.
     """
-    rng_path = schema_path or OFFICIAL_RELAXNG_SCHEMA
+    rng_path = schema_path or str(resolver_rutas_modulo_xml().get("schema_rng") or OFFICIAL_RELAXNG_SCHEMA)
     if not os.path.exists(rng_path):
         return {
             "valido": None,

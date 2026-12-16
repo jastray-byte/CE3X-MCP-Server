@@ -24,7 +24,7 @@ import os
 from typing import Any
 
 import requests
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from ce3x_mcp.services.envelope_codec import AsciiStr
 
@@ -227,11 +227,12 @@ def imagen_archivo_a_b64_ce3x(
     alto_px: int = 134,
     ancho_max_px: int = 260,
 ) -> str:
-    """Lee una imagen local (JPG/PNG/WEBP) y la devuelve como PNG base64 lista para OBJ 3[17]/[18]."""
+    """Lee una imagen local (JPG/PNG/WEBP), corrige su orientación EXIF y la devuelve como PNG base64 lista para OBJ 3[17]/[18]."""
     if not ruta_imagen or not os.path.exists(ruta_imagen):
         raise FileNotFoundError(f"Imagen no encontrada: {ruta_imagen}")
     with Image.open(ruta_imagen) as im:
-        return _pil_image_a_b64_png(im, alto_px=alto_px, ancho_max_px=ancho_max_px)
+        im_upright = ImageOps.exif_transpose(im) or im
+        return _pil_image_a_b64_png(im_upright, alto_px=alto_px, ancho_max_px=ancho_max_px)
 
 
 def crear_imagen_limpia_b64(ancho_px: int = 200, alto_px: int = 134, etiqueta: str = "") -> str:

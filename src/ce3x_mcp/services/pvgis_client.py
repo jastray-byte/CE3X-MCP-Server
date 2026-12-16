@@ -23,7 +23,7 @@ def calcular_produccion_solar_pvgis(
     if cached:
         return cached
 
-    params = {
+    params: dict[str, str | int | float] = {
         "lat": latitud,
         "lon": longitud,
         "peakpower": potencia_pico_kw,

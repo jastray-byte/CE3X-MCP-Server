@@ -8,6 +8,8 @@ if src_dir not in sys.path:
 
 import tempfile
 
+import pytest
+
 from ce3x_mcp.core.models import (
     DatosAdministrativos,
     DatosGenerales,
@@ -121,6 +123,7 @@ def test_improvement_engine_and_nextgen():
     assert "Dictamen Técnico Justificativo" in dictamen["dictamen_markdown"]
     print("[PASS] test_improvement_engine_and_nextgen")
 
+@pytest.mark.network
 def test_pvgis():
     try:
         res = calcular_produccion_solar_pvgis(43.36, -8.41, 3.0)
@@ -137,8 +140,10 @@ def test_libraries():
     assert "simple" in inferir_solucion_envolvente_por_ano(1975)["vidrio_recomendado"]["nombre"].lower()
     print("[PASS] test_libraries")
 
+@pytest.mark.network
 def test_smart_folder_auditor():
     import tempfile
+
     with tempfile.TemporaryDirectory() as tmp_dir:
         # 1. Crear archivos sueltos desordenados en raíz
         with open(os.path.join(tmp_dir, "apuntes_visita.txt"), "w", encoding="utf-8") as fp:
@@ -175,9 +180,15 @@ def test_smart_folder_auditor():
         assert len(res["preguntas_quirurgicas_al_tecnico"]) >= 1
         assert res["directorio_entrega_certificado"] == os.path.join(tmp_dir, "CERTIFICADO")
 
-        # 4. Test generacion automatica en subcarpeta CERTIFICADO/
-        cert_res = certificar_inmueble_desde_carpeta(tmp_dir)
-        assert cert_res["estado"] == "completado_exitoso"
+        # 4. Test validacion estricta sin datos completos vs generacion en modo borrador en CERTIFICADO/
+        pend_res = certificar_inmueble_desde_carpeta(tmp_dir)
+        assert pend_res["estado"] == "pendiente_datos"
+        assert pend_res["requiere_confirmacion"] is True
+        assert len(pend_res["datos_faltantes"]) >= 1
+
+        cert_res = certificar_inmueble_desde_carpeta(tmp_dir, ejecutar_como_borrador=True)
+        assert cert_res["estado"] in ("completado_exitoso", "borrador_pendiente_datos")
+        assert "auditoria_cex" in cert_res
         cert_dir = os.path.join(tmp_dir, "CERTIFICADO")
         assert os.path.exists(cert_dir)
         assert os.path.exists(os.path.join(cert_dir, "Proyecto_CE3X.cex"))
@@ -375,6 +386,7 @@ def test_exhaustive_matrix_scenarios():
     print("[PASS] test_exhaustive_matrix_scenarios (muros, HVAC, orientaciones, sombras, ISO 10077, ACS HE4, puentes termicos, NextGen)")
 
 
+@pytest.mark.network
 def test_ce3x_verifier_and_rigor():
     from ce3x_mcp.server import (
         calcular_calificacion_energetica,
@@ -496,6 +508,7 @@ def test_cache_and_progress():
         
     print("[PASS] test_cache_and_progress (Caché persistente SQLite, TTL, purga, estadísticas y Context FastMCP)")
 
+@pytest.mark.network
 def test_shadow_engine_and_cex_injection():
     import shutil
 
@@ -847,6 +860,7 @@ def test_fase1_server_tools_and_plan_parser():
     print("[PASS] test_fase1_server_tools_and_plan_parser (0 recursiones, visita str, exclusión terrazas, purga sombras plantilla y OBJ 5 en generar_certificado)")
 
 
+@pytest.mark.network
 def test_fase2_climate_localidades_relaxng_and_cache():
     import numpy as np
     from ce3x_mcp.core.models import InstalacionTermica

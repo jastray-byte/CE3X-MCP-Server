@@ -196,18 +196,124 @@ def _fmt_num(val: float, decimals: int = 2) -> str:
     return txt if txt else "0"
 
 
-def _u_defecto_por_ano(ano_construccion: int, categoria: str) -> float:
-    if ano_construccion < 1980:
-        tabla = {"Fachada": 1.80, "Cubierta": 2.20, "Suelo": 1.00, "Partición Interior": 1.40}
-    elif ano_construccion < 2007:
-        tabla = {"Fachada": 1.40, "Cubierta": 1.10, "Suelo": 0.85, "Partición Interior": 1.20}
-    elif ano_construccion < 2014:
-        tabla = {"Fachada": 0.66, "Cubierta": 0.45, "Suelo": 0.50, "Partición Interior": 0.90}
-    elif ano_construccion < 2019:
-        tabla = {"Fachada": 0.45, "Cubierta": 0.35, "Suelo": 0.40, "Partición Interior": 0.75}
-    else:
-        tabla = {"Fachada": 0.35, "Cubierta": 0.28, "Suelo": 0.35, "Partición Interior": 0.60}
-    return tabla.get(categoria, 1.40)
+def _zona_letra(zona_climatica: str) -> str:
+    z = (zona_climatica or "C1").strip().upper()
+    if z.startswith("ALPHA") or z.startswith("Α"):
+        return "ALPHA"
+    for ch in ("A", "B", "C", "D", "E"):
+        if z.startswith(ch):
+            return ch
+    return "C"
+
+
+def obtener_u_masa_defecto_ce3x(
+    ano_construccion: int,
+    categoria: str,
+    zona_climatica: str = "C1",
+    subtipo: str = "",
+) -> tuple[float, float]:
+    """
+    Devuelve `(U_defecto_W_m2K, masa_kg_m2)` conforme a las tablas oficiales del
+    Manual de Fundamentos Técnicos de CE3X v3.2 por banda cronológica y zona climática.
+    """
+    ano = int(ano_construccion)
+    z = _zona_letra(zona_climatica)
+    cat = categoria.strip()
+    sub = (subtipo or "").strip().lower()
+
+    # Banda A: Anterior a NBE-CT-79 (< 1981)
+    if ano < 1981:
+        if cat == "Fachada":
+            return 2.38, 168.0
+        if cat == "Cubierta":
+            return (2.63, 180.0) if "inclin" in sub else (2.17, 344.0)
+        if cat == "Suelo":
+            return (1.00, 750.0) if "terreno" in sub else (2.50, 50.0)
+        if cat == "Partición Interior":
+            if "superior" in sub:
+                return 1.36, 120.0
+            if "inferior" in sub:
+                return 2.17, 333.0
+            return 2.25, 60.0
+        return 2.00, 200.0
+
+    # Banda B: NBE-CT-79 (1981 - 2007) -> V/W ~ ALPHA/A/B, X ~ C, Y ~ D, Z ~ E
+    if ano < 2008:
+        z_nb = {"ALPHA": "VW", "A": "VW", "B": "VW", "C": "X", "D": "Y", "E": "Z"}[z]
+        if cat == "Fachada":
+            return {"VW": 1.80, "X": 1.60, "Y": 1.40, "Z": 1.40}[z_nb], 200.0
+        if cat == "Cubierta":
+            return {"VW": 1.40, "X": 1.20, "Y": 0.90, "Z": 0.70}[z_nb], 344.0
+        if cat == "Suelo":
+            if "terreno" in sub:
+                return 1.00, 750.0
+            return {"VW": 1.00, "X": 0.90, "Y": 0.80, "Z": 0.70}[z_nb], 333.0
+        if cat == "Partición Interior":
+            if "superior" in sub:
+                return {"VW": 1.36, "X": 1.12, "Y": 0.96, "Z": 0.96}[z_nb], 400.0
+            if "inferior" in sub:
+                return {"VW": 2.00, "X": 1.40, "Y": 1.20, "Z": 1.20}[z_nb], 333.0
+            return {"VW": 1.80, "X": 1.62, "Y": 1.44, "Z": 1.44}[z_nb], 60.0
+        return 1.40, 200.0
+
+    # Banda C: CTE DB-HE 2006 (2008 - 2013)
+    if ano < 2014:
+        z_c = "A" if z == "ALPHA" else z
+        if cat == "Fachada":
+            return {"A": 0.94, "B": 0.82, "C": 0.73, "D": 0.66, "E": 0.57}[z_c], 200.0
+        if cat == "Cubierta":
+            return {"A": 0.50, "B": 0.45, "C": 0.41, "D": 0.38, "E": 0.35}[z_c], 344.0
+        if cat == "Suelo":
+            if "terreno" in sub:
+                return {"A": 0.94, "B": 0.82, "C": 0.73, "D": 0.66, "E": 0.57}[z_c], 750.0
+            return {"A": 0.53, "B": 0.52, "C": 0.50, "D": 0.49, "E": 0.48}[z_c], 333.0
+        if cat == "Partición Interior":
+            if "superior" in sub:
+                return {"A": 0.50, "B": 0.45, "C": 0.41, "D": 0.38, "E": 0.35}[z_c], 400.0
+            if "inferior" in sub:
+                return {"A": 0.53, "B": 0.52, "C": 0.50, "D": 0.49, "E": 0.48}[z_c], 333.0
+            return {"A": 0.94, "B": 0.82, "C": 0.73, "D": 0.66, "E": 0.57}[z_c], 60.0
+        return 0.73, 200.0
+
+    # Banda D: CTE DB-HE 2013 (2014 - 2019)
+    if ano < 2020:
+        if cat == "Fachada":
+            return {"ALPHA": 0.94, "A": 0.50, "B": 0.38, "C": 0.29, "D": 0.27, "E": 0.25}[z], 200.0
+        if cat == "Cubierta":
+            return {"ALPHA": 0.50, "A": 0.47, "B": 0.33, "C": 0.23, "D": 0.22, "E": 0.19}[z], 344.0
+        if cat == "Suelo":
+            if "terreno" in sub:
+                return {"ALPHA": 0.94, "A": 0.50, "B": 0.38, "C": 0.29, "D": 0.27, "E": 0.25}[z], 750.0
+            return {"ALPHA": 0.53, "A": 0.53, "B": 0.46, "C": 0.36, "D": 0.34, "E": 0.31}[z], 333.0
+        if cat == "Partición Interior":
+            if "superior" in sub:
+                return {"ALPHA": 0.50, "A": 0.50, "B": 0.45, "C": 0.41, "D": 0.38, "E": 0.35}[z], 400.0
+            if "inferior" in sub:
+                return {"ALPHA": 0.53, "A": 0.53, "B": 0.52, "C": 0.50, "D": 0.49, "E": 0.48}[z], 333.0
+            return {"ALPHA": 0.94, "A": 0.94, "B": 0.82, "C": 0.73, "D": 0.66, "E": 0.57}[z], 60.0
+        return 0.45, 200.0
+
+    # CTE DB-HE 2019 (>= 2020) — Valores límite Tabla 3.1.1.a DB-HE 1
+    if cat == "Fachada":
+        return {"ALPHA": 0.80, "A": 0.70, "B": 0.56, "C": 0.49, "D": 0.41, "E": 0.37}[z], 200.0
+    if cat == "Cubierta":
+        return {"ALPHA": 0.55, "A": 0.50, "B": 0.44, "C": 0.40, "D": 0.35, "E": 0.33}[z], 344.0
+    if cat == "Suelo":
+        if "terreno" in sub:
+            return {"ALPHA": 0.80, "A": 0.70, "B": 0.56, "C": 0.49, "D": 0.41, "E": 0.37}[z], 750.0
+        return {"ALPHA": 0.53, "A": 0.53, "B": 0.46, "C": 0.36, "D": 0.34, "E": 0.31}[z], 333.0
+    if cat == "Partición Interior":
+        if "superior" in sub:
+            return {"ALPHA": 0.50, "A": 0.50, "B": 0.45, "C": 0.41, "D": 0.38, "E": 0.35}[z], 400.0
+        if "inferior" in sub:
+            return {"ALPHA": 0.53, "A": 0.53, "B": 0.52, "C": 0.50, "D": 0.49, "E": 0.48}[z], 333.0
+        return {"ALPHA": 0.80, "A": 0.70, "B": 0.56, "C": 0.49, "D": 0.41, "E": 0.37}[z], 60.0
+    return 0.49, 200.0
+
+
+def _u_defecto_por_ano(ano_construccion: int, categoria: str, zona_climatica: str = "C1", subtipo: str = "") -> float:
+    u_val, _ = obtener_u_masa_defecto_ce3x(ano_construccion, categoria, zona_climatica=zona_climatica, subtipo=subtipo)
+    return u_val
 
 
 # ==============================================================================
@@ -229,6 +335,7 @@ def construir_cerramiento_opaco_ce3x(
     subtipo_cubierta: str = "Cubierta plana",
     tipo_espacio_no_habitable: str = "Espacio no habitable",
     subgrupo: str = "Edificio Objeto",
+    zona_climatica: str = "C1",
 ) -> list[Any]:
     """
     Construye una entrada exacta de `OBJ 4[0]` (Cerramiento Opaco) compatible con CE3X v3.2.
@@ -275,10 +382,12 @@ def construir_cerramiento_opaco_ce3x(
 
     # 1. PARTICIONES INTERIORES (Vertical, Horizontal Inferior, Horizontal Superior) -> len 15
     if "particion" in t_low:
-        u_val = round(float(transmitancia_u) if transmitancia_u is not None else _u_defecto_por_ano(ano_construccion, "Partición Interior"), 2)
+        sub_pi = "inferior" if ("inferior" in t_low or "suelo" in t_low) else ("superior" if ("superior" in t_low or "techo" in t_low) else "vertical")
+        u_def, m_def = obtener_u_masa_defecto_ce3x(ano_construccion, "Partición Interior", zona_climatica=zona_climatica, subtipo=sub_pi)
+        u_val = round(float(transmitancia_u) if transmitancia_u is not None else u_def, 2)
         u_str = _fmt_num(u_val)
-        if "inferior" in t_low or "suelo" in t_low:
-            masa = float(masa_kg_m2) if masa_kg_m2 is not None else 333.0
+        if sub_pi == "inferior":
+            masa = float(masa_kg_m2) if masa_kg_m2 is not None else m_def
             return [
                 nom,
                 "Partición Interior",
@@ -296,8 +405,8 @@ def construir_cerramiento_opaco_ce3x(
                 subgrupo,
                 "horizontal inferior",
             ]
-        elif "superior" in t_low or "techo" in t_low:
-            masa = float(masa_kg_m2) if masa_kg_m2 is not None else 400.0
+        elif sub_pi == "superior":
+            masa = float(masa_kg_m2) if masa_kg_m2 is not None else m_def
             return [
                 nom,
                 "Partición Interior",
@@ -316,7 +425,7 @@ def construir_cerramiento_opaco_ce3x(
                 "horizontal superior",
             ]
         else:
-            masa = float(masa_kg_m2) if masa_kg_m2 is not None else 60.0
+            masa = float(masa_kg_m2) if masa_kg_m2 is not None else m_def
             return [
                 nom,
                 "Partición Interior",
@@ -337,8 +446,9 @@ def construir_cerramiento_opaco_ce3x(
 
     # 2. SUELO EN CONTACTO CON EL TERRENO -> len 17
     if "suelo" in t_low and "aire" not in t_low:
-        u_val = round(float(transmitancia_u) if transmitancia_u is not None else _u_defecto_por_ano(ano_construccion, "Suelo"), 2)
-        masa = float(masa_kg_m2) if masa_kg_m2 is not None else 750.0
+        u_def, m_def = obtener_u_masa_defecto_ce3x(ano_construccion, "Suelo", zona_climatica=zona_climatica, subtipo="terreno")
+        u_val = round(float(transmitancia_u) if transmitancia_u is not None else u_def, 2)
+        masa = float(masa_kg_m2) if masa_kg_m2 is not None else m_def
         return [
             nom,
             "Suelo",
@@ -361,8 +471,9 @@ def construir_cerramiento_opaco_ce3x(
 
     # 3. SUELO EN CONTACTO CON EL AIRE EXTERIOR (voladizo / soportal) -> len 15
     if "suelo" in t_low and "aire" in t_low:
-        u_val = round(float(transmitancia_u) if transmitancia_u is not None else _u_defecto_por_ano(ano_construccion, "Suelo"), 2)
-        masa = float(masa_kg_m2) if masa_kg_m2 is not None else 350.0
+        u_def, m_def = obtener_u_masa_defecto_ce3x(ano_construccion, "Suelo", zona_climatica=zona_climatica, subtipo="aire")
+        u_val = round(float(transmitancia_u) if transmitancia_u is not None else u_def, 2)
+        masa = float(masa_kg_m2) if masa_kg_m2 is not None else m_def
         modo_ce3x = "Conocidas" if es_conocido else "Por defecto"
         extra = [True, _fmt_num(u_val), _fmt_num(masa, 0)] if es_conocido else []
         return [
@@ -385,9 +496,10 @@ def construir_cerramiento_opaco_ce3x(
 
     # 4. CUBIERTA EN CONTACTO CON EL AIRE -> len 15
     if "cubierta" in t_low:
-        u_val = round(float(transmitancia_u) if transmitancia_u is not None else _u_defecto_por_ano(ano_construccion, "Cubierta"), 2)
-        masa = float(masa_kg_m2) if masa_kg_m2 is not None else 344.0
         sub_cub = "Cubierta inclinada" if "inclin" in subtipo_cubierta.lower() else "Cubierta plana"
+        u_def, m_def = obtener_u_masa_defecto_ce3x(ano_construccion, "Cubierta", zona_climatica=zona_climatica, subtipo=sub_cub)
+        u_val = round(float(transmitancia_u) if transmitancia_u is not None else u_def, 2)
+        masa = float(masa_kg_m2) if masa_kg_m2 is not None else m_def
         if es_conocido:
             modo_ce3x = "Conocidas"
             extra = [sub_cub, True, _fmt_num(u_val), _fmt_num(masa, 0)]
@@ -416,8 +528,9 @@ def construir_cerramiento_opaco_ce3x(
     ori_ce3x = normalizar_orientacion_ce3x(orientacion)
     if ori_ce3x in ("Techo", "Suelo"):
         ori_ce3x = "Sur"
-    u_val = round(float(transmitancia_u) if transmitancia_u is not None else _u_defecto_por_ano(ano_construccion, "Fachada"), 2)
-    masa = float(masa_kg_m2) if masa_kg_m2 is not None else 200.0
+    u_def, m_def = obtener_u_masa_defecto_ce3x(ano_construccion, "Fachada", zona_climatica=zona_climatica)
+    u_val = round(float(transmitancia_u) if transmitancia_u is not None else u_def, 2)
+    masa = float(masa_kg_m2) if masa_kg_m2 is not None else m_def
     if es_conocido:
         modo_ce3x = "Conocidas"
         extra = [True, _fmt_num(u_val), _fmt_num(masa, 0)]
@@ -488,9 +601,9 @@ def construir_hueco_ce3x(
     # Resolver marco CE3X
     tm_low = (tipo_marco or "Metálico con RPT").strip().lower()
     marco_ce3x, u_mar_def = ("Metálico con RPT", 3.2)
-    for k, vals in _MARCOS_CE3X.items():
+    for k, m_vals in _MARCOS_CE3X.items():
         if k in tm_low:
-            marco_ce3x, u_mar_def = vals
+            marco_ce3x, u_mar_def = m_vals
             break
 
     uv = float(u_vidrio) if u_vidrio is not None else u_vid_def
@@ -647,6 +760,7 @@ def construir_obj4_envolvente_ce3x(
     generar_pt_automaticos: bool = True,
     ano_construccion: int = 1982,
     patrones_disponibles: Sequence[str] | None = None,
+    zona_climatica: str = "C1",
 ) -> tuple[list[Any], dict[str, Any]]:
     """
     Construye el Objeto 4 completo `[opacos_ce3x, huecos_ce3x, pts_ce3x, []]` listo para
@@ -681,8 +795,9 @@ def construir_obj4_envolvente_ce3x(
             modo_obtencion=op.get("modo_obtencion", "Conocidas" if op.get("transmitancia_u") is not None else "Por defecto"),
             patron_sombra=sombra_req,
             ano_construccion=ano_construccion,
-            subtipo_cubierta=op.get("subtipo_cubierta", "Cubierta plana"),
+            subtipo_cubierta=op.get("subtipo_cubierta") or op.get("subtipo") or "Cubierta plana",
             tipo_espacio_no_habitable=op.get("tipo_espacio_no_habitable", "Espacio no habitable"),
+            zona_climatica=str(op.get("zona_climatica") or zona_climatica),
         )
         opacos_ce3x.append(item)
         mapa_opacos_ori[str(item[0])] = str(item[5]) or "Sur"

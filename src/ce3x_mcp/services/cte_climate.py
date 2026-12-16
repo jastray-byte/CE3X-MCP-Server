@@ -167,7 +167,7 @@ def obtener_zona_climatica(provincia: str, municipio: str = "", altitud_m: float
             return zona
     return tramos[-1][1]
 
-def estimar_transmitancias_por_ano(ano: int, zona_climatica: str) -> dict[str, float]:
+def estimar_transmitancias_por_ano(ano: int, zona_climatica: str) -> dict[str, Any]:
     """
     Estima las transmitancias térmicas por defecto según el año de construcción.
     """
