@@ -336,12 +336,14 @@ def construir_cerramiento_opaco_ce3x(
     tipo_espacio_no_habitable: str = "Espacio no habitable",
     subgrupo: str = "Edificio Objeto",
     zona_climatica: str = "C1",
+    altura_libre_defecto: float = 2.6,
 ) -> list[Any]:
     """
     Construye una entrada exacta de `OBJ 4[0]` (Cerramiento Opaco) compatible con CE3X v3.2.
 
     Tipos admitidos:
     - 'Fachada' / 'FachadaAire'
+    - 'Medianera' / 'Medianería' (contacto con edificio colindante, adiabática U=0)
     - 'Cubierta' / 'CubiertaAire'
     - 'SueloTerreno' / 'Suelo'
     - 'SueloAire'
@@ -353,16 +355,21 @@ def construir_cerramiento_opaco_ce3x(
     if not nom:
         raise ValueError("El nombre del cerramiento opaco no puede estar vacío.")
 
+    t_low = tipo.strip().lower().replace("ó", "o").replace("í", "i")
+    alt_def = float(altura_libre_defecto) if altura_libre_defecto and float(altura_libre_defecto) > 0 else 2.6
     mult = max(1, int(multiplicador))
     if superficie_m2 is not None and float(superficie_m2) > 0:
         sup = float(superficie_m2)
         if longitud_m and altura_m:
             lon, alt = float(longitud_m), float(altura_m)
+        elif "cubierta" in t_low or "particion" in t_low:
+            lon = float(longitud_m) if longitud_m else 0.0
+            alt = float(altura_m) if altura_m else 0.0
         elif altura_m and float(altura_m) > 0:
             alt = float(altura_m)
             lon = sup / (alt * mult)
         else:
-            alt = 2.6
+            alt = alt_def
             lon = sup / (alt * mult)
     elif longitud_m and altura_m and float(longitud_m) > 0 and float(altura_m) > 0:
         lon, alt = float(longitud_m), float(altura_m)
@@ -370,15 +377,33 @@ def construir_cerramiento_opaco_ce3x(
     else:
         raise ValueError(f"El cerramiento '{nom}' requiere superficie_m2 > 0 o longitud_m y altura_m > 0.")
 
-    t_low = tipo.strip().lower().replace("ó", "o").replace("í", "i")
     modo_low = (modo_obtencion or "Por defecto").strip().lower()
     es_conocido = ("conocid" in modo_low) or (transmitancia_u is not None and "defecto" not in modo_low)
     sombra = (patron_sombra or "Sin patrón").strip() or "Sin patrón"
 
     sup_str = _fmt_num(sup)
-    lon_str = _fmt_num(lon)
-    alt_str = _fmt_num(alt)
+    lon_str = _fmt_num(lon) if lon > 0 else ""
+    alt_str = _fmt_num(alt) if alt > 0 else ""
     mult_str = str(mult)
+
+    # 0. MEDIANERA EN CONTACTO CON EDIFICIO COLINDANTE (adiabática U=0, aporta masa térmica) -> len 13
+    if "medianer" in t_low:
+        masa = float(masa_kg_m2) if masa_kg_m2 is not None else 200.0
+        return [
+            nom,
+            "Fachada",
+            sup_str,
+            0,
+            _fmt_num(masa, 0),
+            "",
+            "",
+            "Sin patrón",
+            lon_str,
+            alt_str,
+            mult_str,
+            subgrupo,
+            "edificio",
+        ]
 
     # 1. PARTICIONES INTERIORES (Vertical, Horizontal Inferior, Horizontal Superior) -> len 15
     if "particion" in t_low:
@@ -717,6 +742,8 @@ def generar_puentes_termicos_automaticos_ce3x(
         nom_op = str(op[0])
         tipo_op = str(op[1])
         if tipo_op == "Fachada":
+            if str(op[-1]).strip().lower() == "edificio":
+                continue
             lon = float(op[10]) if op[10] else math.sqrt(float(op[2]))
             alt = float(op[11]) if op[11] else 2.6
             pts.append(construir_puente_termico_ce3x("Encuentro de fachada con forjado", nom_op, lon, psi_forj, subgrupo=subgrupo))
@@ -724,9 +751,10 @@ def generar_puentes_termicos_automaticos_ce3x(
                 n_pil = max(1, int(lon // 4.5))
                 pts.append(construir_puente_termico_ce3x("Pilar integrado en fachada", nom_op, n_pil * alt, psi_pilar, subgrupo=subgrupo))
         elif tipo_op == "Cubierta":
-            lon = float(op[10]) if op[10] else math.sqrt(float(op[2]))
-            alt = float(op[11]) if op[11] else lon
-            perim = 2.0 * (lon + alt)
+            if op[10] and op[11]:
+                perim = 2.0 * (float(op[10]) + float(op[11]))
+            else:
+                perim = 4.0 * math.sqrt(max(0.01, float(op[2])))
             pts.append(construir_puente_termico_ce3x("Encuentro de fachada con cubierta", nom_op, perim, psi_cub, subgrupo=subgrupo))
         elif tipo_op == "Suelo" and op[-1] == "terreno":
             lon = float(op[12]) if op[12] else math.sqrt(float(op[2]))
@@ -761,6 +789,7 @@ def construir_obj4_envolvente_ce3x(
     ano_construccion: int = 1982,
     patrones_disponibles: Sequence[str] | None = None,
     zona_climatica: str = "C1",
+    altura_libre_defecto: float = 2.6,
 ) -> tuple[list[Any], dict[str, Any]]:
     """
     Construye el Objeto 4 completo `[opacos_ce3x, huecos_ce3x, pts_ce3x, []]` listo para
@@ -798,6 +827,7 @@ def construir_obj4_envolvente_ce3x(
             subtipo_cubierta=op.get("subtipo_cubierta") or op.get("subtipo") or "Cubierta plana",
             tipo_espacio_no_habitable=op.get("tipo_espacio_no_habitable", "Espacio no habitable"),
             zona_climatica=str(op.get("zona_climatica") or zona_climatica),
+            altura_libre_defecto=altura_libre_defecto,
         )
         opacos_ce3x.append(item)
         mapa_opacos_ori[str(item[0])] = str(item[5]) or "Sur"

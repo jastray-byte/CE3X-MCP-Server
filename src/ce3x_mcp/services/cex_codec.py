@@ -701,8 +701,21 @@ def leer_envolvente_de_cex(ruta_cex: str) -> dict[str, Any]:
 
     opacos = []
     for o in opacos_raw:
-        if isinstance(o, list) and len(o) >= 15:
+        if isinstance(o, list) and len(o) == 13 and str(o[-1]).strip().lower() == "edificio":
             opacos.append({
+                "nombre": o[0],
+                "tipo": "Medianera",
+                "superficie_m2": float(o[2]) if o[2] else 0.0,
+                "transmitancia_u": float(o[3]) if o[3] is not None else 0.0,
+                "orientacion": "Adiabática",
+                "patron_sombra": o[7] or "Sin patrón",
+                "modo_obtencion": "Adiabática",
+                "contacto": "edificio",
+                "longitud_m": float(o[8]) if o[8] else None,
+                "altura_m": float(o[9]) if o[9] else None,
+            })
+        elif isinstance(o, list) and len(o) >= 15:
+            item_op: dict[str, Any] = {
                 "nombre": o[0],
                 "tipo": o[1],
                 "superficie_m2": float(o[2]) if o[2] else 0.0,
@@ -711,7 +724,17 @@ def leer_envolvente_de_cex(ruta_cex: str) -> dict[str, Any]:
                 "patron_sombra": o[7],
                 "modo_obtencion": o[8],
                 "contacto": o[-1],
-            })
+            }
+            if str(o[1]) in ("Fachada", "Cubierta") and o[10] and o[11]:
+                item_op["longitud_m"] = float(o[10])
+                item_op["altura_m"] = float(o[11])
+            elif str(o[1]) == "Suelo" and o[-1] == "terreno" and o[12] and o[13]:
+                item_op["longitud_m"] = float(o[12])
+                item_op["altura_m"] = float(o[13])
+            elif str(o[1]) == "Suelo" and o[-1] == "aire" and o[10] and o[11]:
+                item_op["longitud_m"] = float(o[10])
+                item_op["altura_m"] = float(o[11])
+            opacos.append(item_op)
 
     huecos = []
     for h in huecos_raw:
@@ -786,12 +809,16 @@ def inyectar_envolvente_en_cex(
 
     chunks, usa_crlf = localizar_objetos_top_level_cex(raw)
 
-    # Leer zona climática desde OBJ 3[4] y patrones de sombra en OBJ 11
+    # Leer zona climática desde OBJ 3[4], altura libre desde OBJ 3[7] y patrones de sombra en OBJ 11
     zona_climatica = "C1"
+    altura_libre_obj3 = 2.6
     try:
         obj3_cur = pickle.loads(chunks[2], encoding="latin1")  # nosec B301
-        if isinstance(obj3_cur, list) and len(obj3_cur) > 4 and str(obj3_cur[4]).strip():
-            zona_climatica = str(obj3_cur[4]).strip().upper()
+        if isinstance(obj3_cur, list):
+            if len(obj3_cur) > 4 and str(obj3_cur[4]).strip():
+                zona_climatica = str(obj3_cur[4]).strip().upper()
+            if len(obj3_cur) > 7 and str(obj3_cur[7]).strip():
+                altura_libre_obj3 = float(str(obj3_cur[7]).strip().replace(",", "."))
     except Exception:
         pass
 
@@ -811,6 +838,7 @@ def inyectar_envolvente_en_cex(
         ano_construccion=ano_construccion,
         patrones_disponibles=obj11_disponibles,
         zona_climatica=zona_climatica,
+        altura_libre_defecto=altura_libre_obj3,
     )
 
     chunks[3] = dumps_ce3x_p0(obj4_nuevo, crlf=False)

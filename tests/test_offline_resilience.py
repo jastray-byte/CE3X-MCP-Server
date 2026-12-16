@@ -426,3 +426,83 @@ def test_normalizacion_provincias_sin_espacio_y_subtipo_cubierta():
         zona_climatica="C1",
     )
     assert obj4[0][0][9] == ["Cubierta inclinada"]
+    assert obj4[0][0][10] == ""
+    assert obj4[0][0][11] == ""
+
+
+def test_medianera_len13_y_altura_desde_obj3(tmp_path: Path):
+    from ce3x_mcp.services.cex_codec import (
+        guardar_fichero_cex_completo,
+        inyectar_envolvente_en_cex,
+        leer_envolvente_de_cex,
+    )
+
+    cex_path = tmp_path / "test_med_alt.cex"
+    guardar_fichero_cex_completo(
+        ruta_salida=str(cex_path),
+        nombre_edificio="Test Medianera",
+        direccion="Calle Test 1",
+        municipio="A Coruña",
+        provincia="A Coruña",
+        codigo_postal="15002",
+        ano_construccion=1937,
+        superficie_util=55.79,
+        altura_libre=2.50,
+        zona_climatica="C1",
+        generar_plano_pnoa=False,
+    )
+    inyectar_envolvente_en_cex(
+        ruta_cex_entrada=str(cex_path),
+        opacos=[
+            {"nombre": "Muro de fachada FS 1", "tipo": "Fachada", "orientacion": "Sur", "superficie_m2": 9.40},
+            {"nombre": "Medianería MNO 1", "tipo": "Medianera", "longitud_m": 6.31, "altura_m": 2.50},
+            {"nombre": "Cubierta C 1", "tipo": "Cubierta", "subtipo": "inclinada", "superficie_m2": 55.79},
+        ],
+        generar_pt_automaticos=True,
+        ano_construccion=1937,
+        crear_backup=False,
+    )
+    env = leer_envolvente_de_cex(str(cex_path))
+    ops = {o["nombre"]: o for o in env["opacos"]}
+    assert ops["Muro de fachada FS 1"]["longitud_m"] == 3.76
+    assert ops["Muro de fachada FS 1"]["altura_m"] == 2.5
+    assert ops["Medianería MNO 1"]["tipo"] == "Medianera"
+    assert ops["Medianería MNO 1"]["contacto"] == "edificio"
+    assert ops["Medianería MNO 1"]["transmitancia_u"] == 0.0
+    assert "longitud_m" not in ops["Cubierta C 1"]
+    pts_noms = [pt["nombre"] for pt in env["puentes_termicos"]]
+    assert not any("MNO 1" in n for n in pts_noms)
+
+
+def test_dxf_segmento_real_sin_cota_y_medianera_solapada(tmp_path: Path):
+    from ce3x_mcp.services.dxf_envelope_parser import analizar_plano_dxf_envolvente
+
+    dxf_p = tmp_path / "segmento_y_medianera.dxf"
+    lines = [
+        "0", "SECTION", "2", "ENTITIES",
+        # Polígono interior útil con retranqueo Sur-Oeste (FO 1) de 0.83 m y fachada Oeste (FO 2) de 6.81 m
+        "0", "LWPOLYLINE", "8", "04.CUBIERTAS", "90", "4", "70", "1",
+        "10", "0.00", "20", "0.00",
+        "10", "0.83", "20", "0.00",
+        "10", "0.83", "20", "6.81",
+        "10", "0.00", "20", "6.81",
+        # Cota de fondo interior (2.82 m) que toca el mismo extremo que FO 1 (0,0) pero no es FO 1
+        "0", "DIMENSION", "8", "_Cotas", "13", "0.00", "23", "0.00", "14", "2.82", "24", "0.00", "42", "2.82",
+        # Cota real de FO 2 (6.81 m) y MNO 1 (6.31 m)
+        "0", "DIMENSION", "8", "_Cotas", "13", "0.00", "23", "0.00", "14", "0.00", "24", "6.81", "42", "6.81",
+        "0", "DIMENSION", "8", "_Cotas", "13", "0.83", "23", "6.81", "14", "7.14", "24", "6.81", "42", "6.31",
+        "0", "MTEXT", "8", "COTAS", "10", "0.40", "20", "-0.40", "1", "FO 1",
+        "0", "MTEXT", "8", "COTAS", "10", "-0.50", "20", "3.40", "1", "FO 2",
+        "0", "MTEXT", "8", "COTAS", "10", "-0.50", "20", "4.00", "1", "MO 1",
+        "0", "MTEXT", "8", "COTAS", "10", "4.00", "20", "7.20", "1", "MNO 1",
+        "0", "MTEXT", "8", "04.CUBIERTAS", "10", "0.40", "20", "3.00", "1", "C 1",
+        "0", "ENDSEC", "0", "EOF",
+    ]
+    dxf_p.write_text("\n".join(lines), encoding="latin1")
+    res = analizar_plano_dxf_envolvente(str(dxf_p), altura_libre_defecto_m=2.50, norte_grados=90.0)
+    ops = {o["codigo_dxf"]: o for o in res["opacos_ce3x"]}
+    assert ops["FO 1"]["longitud_m"] == 0.83
+    assert ops["FO 1"]["origen_medicion"] == "geometria_segmento_dxf"
+    meds = {m["codigo_dxf"]: m for m in res["medianerias_dxf"]}
+    assert meds["MO 1"]["solapada_con_fachada"] == "Fachada FO 2"
+    assert "solapada_con_fachada" not in meds["MNO 1"]

@@ -749,6 +749,7 @@ def auditar_carpeta_inmueble(
         "dimensiones_dxf_m": datos_dxf.get("dimensiones_dxf_m"),
         "marco_referencia_dxf": datos_dxf.get("marco_referencia_dxf", "vivienda_individual"),
         "opacos_dxf": datos_dxf.get("opacos_ce3x", []),
+        "medianerias_dxf": datos_dxf.get("medianerias_dxf", []),
         "huecos_dxf": datos_dxf.get("huecos_ce3x", []),
         "zona_climatica": zona_climatica,
         "referencia_catastral": rc_detectada or "00000000000000000000",
@@ -1075,14 +1076,32 @@ def certificar_inmueble_desde_carpeta(
 
     perfil = obtener_perfil_tecnico()
 
-    # 2. Generar Archivo CEX Nativo para CE3X (envolvente DXF real + sombras por fachada si se solicitan)
+    # 2. Generar Archivo CEX Nativo para CE3X (envolvente DXF real + medianerías independientes + sombras por fachada)
     opacos_cex = [dict(o) for o in d.get("opacos_dxf", [])] or None
     huecos_cex = [dict(h) for h in d.get("huecos_dxf", [])] or None
-    if opacos_cex and altura_libre and altura_libre > 0 and d.get("altura_libre", 2.60) > 0:
-        alt_prev = float(d.get("altura_libre", 2.60))
-        if abs(altura_final - alt_prev) > 1e-4:
-            for op in opacos_cex:
-                if op.get("tipo") in ("Fachada", "ParticionVertical", "Medianera") and op.get("longitud_m"):
+    if opacos_cex is not None:
+        cods_exist = {str(o.get("codigo_dxf") or o.get("nombre") or "").strip().upper() for o in opacos_cex}
+        for med in d.get("medianerias_dxf", []):
+            cod_m = str(med.get("codigo_dxf") or "").strip()
+            lon_m = med.get("longitud_m")
+            if cod_m and lon_m and float(lon_m) > 0 and not med.get("solapada_con_fachada"):
+                if cod_m.upper() not in cods_exist and f"MEDIANERÍA {cod_m}".upper() not in cods_exist:
+                    opacos_cex.append({
+                        "nombre": f"Medianería {cod_m}",
+                        "codigo_dxf": cod_m,
+                        "tipo": "Medianera",
+                        "orientacion": "Adiabática",
+                        "longitud_m": round(float(lon_m), 2),
+                        "altura_m": round(altura_final, 2),
+                        "superficie_m2": round(float(lon_m) * altura_final, 2),
+                        "modo_obtencion": "Por defecto",
+                        "patron_sombra": "Sin patrón",
+                    })
+                    cods_exist.add(cod_m.upper())
+    if opacos_cex and altura_final > 0:
+        for op in opacos_cex:
+            if op.get("tipo") in ("Fachada", "ParticionVertical", "Medianera") and op.get("longitud_m"):
+                if abs(float(op.get("altura_m") or 0.0) - altura_final) > 1e-4:
                     op["altura_m"] = round(altura_final, 2)
                     op["superficie_m2"] = round(float(op["longitud_m"]) * altura_final, 2)
 

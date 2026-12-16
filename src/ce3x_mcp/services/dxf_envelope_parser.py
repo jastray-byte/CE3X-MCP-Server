@@ -530,6 +530,7 @@ def analizar_plano_dxf_envolvente(
     labels_raw: list[dict[str, Any]] = []
     lwpolylines: list[dict[str, Any]] = []
     carp_segments: list[dict[str, Any]] = []
+    wall_segments: list[dict[str, Any]] = []
     dimensions: list[dict[str, Any]] = []
     capas_set: set[str] = set()
 
@@ -537,6 +538,8 @@ def analizar_plano_dxf_envolvente(
         layer = next((v for c, v in pairs if c == "8"), "0")
         capas_set.add(layer)
         lay_u = layer.upper()
+        es_capa_carp = _match_layer_keywords(lay_u, capas_cfg["carpinterias"])
+        es_capa_cota = "COTA" in lay_u or "TEXT" in lay_u or "DIM" in lay_u
 
         if etype in ("TEXT", "MTEXT"):
             txt = _clean_dxf_text("".join(v for c, v in pairs if c in ("3", "1")))
@@ -563,12 +566,12 @@ def analizar_plano_dxf_envolvente(
                     "cx": cx,
                     "cy": cy,
                 })
-                if _match_layer_keywords(lay_u, capas_cfg["carpinterias"]):
-                    limit = len(pts) if closed else len(pts) - 1
-                    for k in range(limit):
-                        x1, y1 = pts[k]
-                        x2, y2 = pts[(k + 1) % len(pts)]
-                        L = math.hypot(x2 - x1, y2 - y1)
+                limit = len(pts) if closed else len(pts) - 1
+                for k in range(limit):
+                    x1, y1 = pts[k]
+                    x2, y2 = pts[(k + 1) % len(pts)]
+                    L = math.hypot(x2 - x1, y2 - y1)
+                    if es_capa_carp:
                         if 0.30 <= L <= 6.0:
                             carp_segments.append({
                                 "layer": layer,
@@ -576,20 +579,41 @@ def analizar_plano_dxf_envolvente(
                                 "mx": (x1 + x2) * 0.5,
                                 "my": (y1 + y2) * 0.5,
                             })
+                    elif not es_capa_cota and 0.25 <= L <= 35.0:
+                        wall_segments.append({
+                            "layer": layer,
+                            "is_poly": True,
+                            "val": L,
+                            "mx": (x1 + x2) * 0.5,
+                            "my": (y1 + y2) * 0.5,
+                            "p1": (x1, y1),
+                            "p2": (x2, y2),
+                        })
 
-        elif etype == "LINE" and _match_layer_keywords(lay_u, capas_cfg["carpinterias"]):
+        elif etype == "LINE":
             x1_o = next((float(v) for c, v in pairs if c == "10"), None)
             y1_o = next((float(v) for c, v in pairs if c == "20"), None)
             x2_o = next((float(v) for c, v in pairs if c == "11"), None)
             y2_o = next((float(v) for c, v in pairs if c == "21"), None)
             if x1_o is not None and y1_o is not None and x2_o is not None and y2_o is not None:
                 L = math.hypot(x2_o - x1_o, y2_o - y1_o)
-                if 0.30 <= L <= 6.0:
-                    carp_segments.append({
+                if es_capa_carp:
+                    if 0.30 <= L <= 6.0:
+                        carp_segments.append({
+                            "layer": layer,
+                            "len": L,
+                            "mx": (x1_o + x2_o) * 0.5,
+                            "my": (y1_o + y2_o) * 0.5,
+                        })
+                elif not es_capa_cota and 0.25 <= L <= 35.0:
+                    wall_segments.append({
                         "layer": layer,
-                        "len": L,
+                        "is_poly": False,
+                        "val": L,
                         "mx": (x1_o + x2_o) * 0.5,
                         "my": (y1_o + y2_o) * 0.5,
+                        "p1": (x1_o, y1_o),
+                        "p2": (x2_o, y2_o),
                     })
 
         elif etype == "DIMENSION":
@@ -875,12 +899,22 @@ def analizar_plano_dxf_envolvente(
             huecos_hijos = [h for h in huecos_ce3x if h["cerramiento_asociado"] == nom_fach]
             min_len_por_huecos = round(sum(h["ancho_m"] for h in huecos_hijos), 2)
 
+            seg_cands = []
+            for ws in wall_segments:
+                ds_w = _dist_point_to_segment(fl["x"], fl["y"], ws["p1"], ws["p2"])
+                if ds_w <= 1.2 and _dim_compatible_orientacion(ws, fl["orientacion"], norte_grados=norte_efec):
+                    dmid_w = math.hypot(fl["x"] - ws["mx"], fl["y"] - ws["my"])
+                    seg_cands.append((ds_w, dmid_w, ws))
+            # Criterio superficie útil CE3X: si hay línea exterior y cara interior paralela (polilínea interior
+            # o cara más corta del mismo paño a <= 0.45 m), priorizar la cara interior.
+            seg_cands.sort(key=lambda it: (0 if (it[2].get("is_poly") and it[0] <= 0.85) else 1, round(it[0], 1), it[1], it[2]["val"]))
+
             long_m: float | None = None
             origen_long = "estimada"
             if pool_dims:
                 compatibles = [(d, c, dm) for d, c, dm in pool_dims if dm["val"] + 0.15 >= min_len_por_huecos]
                 if compatibles:
-                    elegida = compatibles[0][2]
+                    ds_dim, _, elegida = compatibles[0]
                     # Evitar que una cadena invada otra fachada etiquetada explícitamente
                     if elegida.get("es_cadena") and len(fachadas_lbs) > 1:
                         otras = [o for o in fachadas_lbs if o is not fl]
@@ -891,15 +925,58 @@ def analizar_plano_dxf_envolvente(
                         if dist_a_otra < 1.2:
                             singles = [it for it in compatibles if not it[2].get("es_cadena")]
                             if singles:
-                                elegida = singles[0][2]
+                                ds_dim, _, elegida = singles[0]
                     long_m = round(elegida["val"], 2)
                     origen_long = "cota_dxf_cadena" if elegida.get("es_cadena") else "cota_dxf"
+                    dmid_dim = math.hypot(fl["x"] - elegida["mx"], fl["y"] - elegida["my"])
+                    # Si la cota DIMENSION más cercana se desborda hacia otra estancia (dmid alto)
+                    # y bajo la etiqueta existe un segmento geométrico de paño más corto y centrado,
+                    # priorizar el segmento real del cerramiento (ej. retranqueos sin cota propia).
+                    seg_mejor = next(
+                        (
+                            (ds_w, dmid_w, ws)
+                            for ds_w, dmid_w, ws in seg_cands
+                            if ws["val"] >= max(0.35, min_len_por_huecos - 0.05)
+                            and ds_w <= ds_dim + 0.15
+                            and dmid_w < dmid_dim * 0.65
+                            and ws["val"] < elegida["val"] * 0.65
+                        ),
+                        None,
+                    )
+                    if seg_mejor is not None:
+                        long_m = round(seg_mejor[2]["val"], 2)
+                        origen_long = "geometria_segmento_dxf"
+                    else:
+                        # Avisar si una cota única no-cadena coexiste con un subtramo paralelo acotado
+                        # dentro de la misma alineación (posible encuentro con partición o patio sin cota propia).
+                        ex1, ey1 = elegida["p1"]
+                        ex2, ey2 = elegida["p2"]
+                        eL = max(1e-6, math.hypot(ex2 - ex1, ey2 - ey1))
+                        ux, uy = (ex2 - ex1) / eL, (ey2 - ey1) / eL
+                        for _, _, dm_o in pool_dims:
+                            if dm_o is elegida or dm_o.get("es_cadena"):
+                                continue
+                            if dm_o["val"] >= elegida["val"] * 0.80:
+                                continue
+                            dx_o, dy_o = dm_o["p2"][0] - dm_o["p1"][0], dm_o["p2"][1] - dm_o["p1"][1]
+                            oL = max(1e-6, math.hypot(dx_o, dy_o))
+                            if abs(ux * (dx_o / oL) + uy * (dy_o / oL)) >= 0.92:
+                                d_axis = _dist_point_to_segment(dm_o["mx"], dm_o["my"], elegida["p1"], elegida["p2"])
+                                if d_axis <= 0.40 and not elegida.get("es_cadena"):
+                                    pendientes_confirmar.append(
+                                        f"Verificar longitud exacta de {nom_fach}: la cota {long_m:.2f} m coexiste con un subtramo paralelo de {dm_o['val']:.2f} m sin cota propia de encuentro."
+                                    )
+                                    break
                 else:
                     v0 = pool_dims[0][2]["val"]
                     v1 = pool_dims[1][2]["val"] if len(pool_dims) > 1 else 0.0
                     suma_top2 = round(v0 + v1, 2)
                     long_m = max(round(v0, 2), min_len_por_huecos) if suma_top2 > min_len_por_huecos * 2.2 else max(suma_top2, min_len_por_huecos)
                     origen_long = "cota_dxf_ajustada_huecos"
+            elif seg_cands and any(it[2]["val"] + 0.10 >= min_len_por_huecos for it in seg_cands):
+                ws_ok = next(it[2] for it in seg_cands if it[2]["val"] + 0.10 >= min_len_por_huecos)
+                long_m = round(ws_ok["val"], 2)
+                origen_long = "geometria_segmento_dxf"
             elif min_len_por_huecos > 0:
                 long_m = round(min_len_por_huecos + 0.40, 2)
                 origen_long = "inferida_por_huecos"
@@ -1123,24 +1200,58 @@ def analizar_plano_dxf_envolvente(
             "origen_medicion": "cota_dxf" if near_dims else "estimada",
         })
 
-    # 4e. Medianerías adiabáticas detectadas (informativo para descontar de fachadas si procede)
+    # 4e. Medianerías adiabáticas detectadas (independientes para OBJ 4 o solapadas con fachadas)
     medianerias_dxf: list[dict[str, Any]] = []
     for ml in sorted(medianerias_lbs, key=lambda d: d["codigo"]):
-        near_dims_m = sorted(
-            [
-                (_dist_point_to_segment(ml["x"], ml["y"], dm["p1"], dm["p2"]), dm["val"])
-                for dm in all_dims
-                if 0.40 <= dm["val"] <= 35.0 and _dist_point_to_segment(ml["x"], ml["y"], dm["p1"], dm["p2"]) <= 2.5
-            ],
-            key=lambda item: item[0],
-        )
-        long_med = round(near_dims_m[0][1], 2) if near_dims_m else None
-        medianerias_dxf.append({
+        cand_m = []
+        for dm in all_dims:
+            if not (0.40 <= dm["val"] <= 35.0):
+                continue
+            ds_m = _dist_point_to_segment(ml["x"], ml["y"], dm["p1"], dm["p2"])
+            if ds_m <= 2.5:
+                compat_m = (
+                    _dim_compatible_orientacion(dm, ml["orientacion"], norte_grados=norte_efec_final)
+                    if ml.get("orientacion")
+                    else True
+                )
+                cand_m.append((ds_m, compat_m, dm))
+        cand_m_compat = [it for it in cand_m if it[1]]
+        pool_m = cand_m_compat if cand_m_compat else cand_m
+        pool_m.sort(key=lambda it: (round(it[0], 1), -1 if it[2].get("es_cadena") else 0, -it[2]["val"]))
+        long_med = round(pool_m[0][2]["val"], 2) if pool_m else None
+        if long_med is None and wall_segments:
+            ws_m = [
+                (
+                    _dist_point_to_segment(ml["x"], ml["y"], ws["p1"], ws["p2"]),
+                    ws["val"],
+                )
+                for ws in wall_segments
+                if _dist_point_to_segment(ml["x"], ml["y"], ws["p1"], ws["p2"]) <= 1.5
+                and (not ml.get("orientacion") or _dim_compatible_orientacion(ws, ml["orientacion"], norte_grados=norte_efec_final))
+            ]
+            if ws_m:
+                long_med = round(min(ws_m, key=lambda it: it[0])[1], 2)
+
+        solapada_con: str | None = None
+        if fachadas_lbs:
+            cercana_f = min(fachadas_lbs, key=lambda f: math.hypot(f["x"] - ml["x"], f["y"] - ml["y"]))
+            dist_f = math.hypot(cercana_f["x"] - ml["x"], cercana_f["y"] - ml["y"])
+            if dist_f <= 1.8 and (not ml.get("orientacion") or cercana_f["orientacion"] == ml["orientacion"]):
+                solapada_con = f"Fachada {cercana_f['codigo']}"
+                pendientes_confirmar.append(
+                    f"Medianería {ml['codigo']} ({ml['orientacion'] or 'Adiabática'}) solapa con {solapada_con}: "
+                    f"confirmar m² parciales de medianería para descontar de {solapada_con} y añadir como Medianería en CE3X."
+                )
+
+        entry_med: dict[str, Any] = {
             "codigo_dxf": ml["codigo"],
             "orientacion": ml["orientacion"] or "Adiabático",
             "longitud_m": long_med,
             "superficie_estimada_m2": round(long_med * altura_general, 2) if long_med else None,
-        })
+        }
+        if solapada_con:
+            entry_med["solapada_con_fachada"] = solapada_con
+        medianerias_dxf.append(entry_med)
 
     if huecos_sin_altura:
         pendientes_confirmar.append(
