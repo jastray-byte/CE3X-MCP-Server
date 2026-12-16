@@ -4,6 +4,51 @@ En este documento se detalla la evolución y el lanzamiento oficial del servidor
 
 ---
 
+### Versión 2.2.0 — 16/12/2026: 🛡️ Auditoría Integral, Bloqueo por Datos Faltantes, Sombras PNOA-LiDAR + DXF y Modularización
+
+- **Control de datos faltantes y modo borrador (`ejecutar_como_borrador`)**: Si una carpeta de visita carece de datos críticos (altura libre, planta/puerta, ubicación, huecos, equipos o ref. catastral), `certificar_desde_carpeta_visita` y `auditar_carpeta_visita` devuelven un inventario estructurado (`datos_faltantes_bloqueantes` / `advertencias_recomendadas`) antes de generar un `.cex` incompleto, permitiendo autorizar explícitamente un borrador provisional.
+- **Sombras reales por fachada (`PSS sobre <nombre>`) con Catastro + MDT2/MDT05 + PNOA-LiDAR + DXF**:
+  - Cobertura nacional completa de terreno (IDEG 2 m en Galicia + IGN MDT05 `Elevacion4258_5` en Península/Baleares y `Elevacion4083_5` en Canarias).
+  - Fusión de alturas reales de cubierta mediante PNOA-LiDAR (`mdsn_e025`, 2.5 m en `EPSG:3042` vía `wcs-mds.idee.es/mds`) con protección ante vuelos desactualizados y anexos diminutos.
+  - Posicionamiento exacto de cada fachada en planta a partir del DXF (`utm_georreferenciado`, `contorno_edificio_auxiliar`, `subhuella_topologica_dxf`), exclusión automática de medianeras cerradas, omisión de patrón solar en orientaciones Norte puras (`Sin patrón`) y medición solar en el punto medio horizontal y cota media vertical del tramo.
+- **Modularización y limpieza de arquitectura**: Extracción de `cex_auditor.py`, `folder_organizer.py`, `deliverables_pipeline.py`, `legacy_tools.py`, `server_prompts.py` y `scripts/generar_mcp_config.py`, consolidando exactamente **25 herramientas MCP** (`@mcp.tool`) en `server.py`.
+- **Seguridad XML y compatibilidad CE3X v3.2**: Adopción de `defusedxml` en parsers XML/GML/IFC y corrección de `PROVINCIAS_CE3X` (`"MADRID": "Madrid"`, `"AVILA": "Ávila"`) y `subtipo` por defecto en cubiertas (`Cubierta inclinada`) para apertura limpia en CE3X v3.2.
+
+### Versión 2.1.0 — 12/12/2026: 📐 Motor Normativo Oficial CTE DB-HE4, DB-HS3 y DA DB-HE/3
+
+- Nuevo motor `cte_normative_engine.py` con primacía normativa del CTE vigente:
+  - Cálculo exacto de demanda de ACS según **CTE DB-HE 4 (2022)** (`calcular_demanda_acs_cte_he4`) y tabla de temperaturas medias mensuales de agua fría por capital de provincia.
+  - Cálculo de ventilación mínima por vivienda y recintos según **CTE DB-HS 3** (`calcular_ventilacion_cte_hs3`) con conversión a renovaciones/hora según volumen habitable real.
+  - Atlas de puentes térmicos lineales según **DA DB-HE/3** (`calcular_puentes_termicos_atlas_cte`).
+
+### Versión 2.0.0 — 10/12/2026: 📏 Parser Nativo de Envolvente DXF, Lector Excel HE4/HS3 y Auditoría de Carpetas Reales
+
+- Parser nativo DXF ASCII (`dxf_envelope_parser.py` / `analizar_plano_dxf_envolvente`) capaz de extraer longitudes, orientaciones, huecos y etiquetas de altura libre (`h = ...`) sin depender de capas fijas de un estudio concreto.
+- Lector automático de hojas de cálculo CTE DB-HE4 / DB-HS3 (`leer_calculo_he4_hs3_excel`).
+- Auditoría real de carpetas de visita técnica (`auditar_carpeta_visita`) e inspección/actualización directa de proyectos `.cex` (`leer_datos_proyecto_cex`, `actualizar_datos_proyecto_en_cex`, `auditar_coherencia_cex`).
+
+### Versión 1.9.0 — 05/12/2026: 🧩 Códec Gramatical OBJ 2/3, IGN PNOA y Sombras por Fachada con Auto-sombreado
+
+- Códec gramatical completo para `OBJ 2` (datos administrativos y generales) y `OBJ 3` (imagen IGN PNOA y fotografía de fachada) en archivos `.cex`.
+- Cálculo de patrones de sombra individuales por orientación y geometría de auto-sombreado del propio edificio.
+
+### Versión 1.8.1 — 01/12/2026: 🔧 Correcciones de Formato Numérico y Vidrios Bajo Emisivos
+
+- Corrección de `_fmt_num` para enteros terminados en cero (`20`, `50`, `80`) al serializar `.cex`.
+- Corrección de prioridad en la detección y mapeo de vidrios *Doble bajo emisivo*.
+
+### Versión 1.8.0 — 28/11/2026: 🗺️ Cobertura 52 Provincias CTE + MDT2, Caché SQLite de Sombras y Validación RelaxNG
+
+- Correcciones P0 en recursiones de visita técnica, terrazas, `OBJ 5` y purga automática de patrones de sombra de plantilla.
+- Soporte completo de las 52 provincias españolas en tablas climáticas CTE, localidades oficiales de Galicia, caché SQLite local para consultas de sombras, validación RelaxNG y medidas de mejora adaptativas.
+
+### Versión 1.7.0 — 20/11/2026: 🛰️ Sombras Reales Catastro + MDT2, Envolvente Real y Equipos Térmicos Reales
+
+- Implementación de `calcular_patron_sombras_catastro_real` e `inyectar_sombras_reales_en_cex` (`OBJ 10/11`).
+- Inyección real de cerramientos opacos, huecos y equipos térmicos (`inyectar_envolvente_real_en_cex`, `inyectar_instalaciones_reales_en_cex`) con eliminación de valores fijos de plantilla.
+
+---
+
 ### Versión 1.5.2 — 17/10/2026: 🏆 Enriquecimiento de Esquemas TDQS Grado A, Metadatos Tipados y Anotaciones Oficiales MCP
 
 Actualización mayor de calidad y descubrimiento en registries MCP (Glama.ai) que eleva el **Tool Definition Quality Score (TDQS)** a **Grado A (4.8 - 5.0 / 5.0)** mediante tipado exhaustivo, anotaciones semánticas de protocolo y descripciones operativas completas:
